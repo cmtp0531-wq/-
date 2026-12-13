@@ -13,8 +13,8 @@ android {
         applicationId = "com.example.handtouch"
         minSdk = 30
         targetSdk = 35
-        versionCode = 4
-        versionName = "4.0"
+        versionCode = 5
+        versionName = "5.0"
     }
 
     compileOptions {
@@ -32,7 +32,7 @@ kotlin {
 }
 
 // 손 제스처·얼굴 인식 모델은 용량이 커서 저장소에 넣지 않고 빌드할 때 받아 온다.
-// v4 도 GestureRecognizer(gesture_recognizer.task)와 FaceDetector(blaze_face_short_range.tflite)를 쓴다.
+// v5 도 GestureRecognizer(gesture_recognizer.task)와 FaceDetector(blaze_face_short_range.tflite)를 쓴다.
 val mediapipeBase = "https://storage.googleapis.com/mediapipe-models/"
 val modelPaths = listOf(
     "gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",

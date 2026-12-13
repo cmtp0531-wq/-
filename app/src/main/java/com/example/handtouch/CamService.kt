@@ -26,7 +26,10 @@ import kotlin.math.hypot
 import kotlin.math.sqrt
 
 class CamService : LifecycleService() {
-    private companion object { const val TAG = "CamService" }
+    companion object {
+        private const val TAG = "CamService"
+        @Volatile var sensitivity = 1f   // 커서 속도 배율
+    }
 
     private val exec = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -43,7 +46,7 @@ class CamService : LifecycleService() {
         var cur: PointF? = null; var wrist: PointF? = null
         var start: PointF? = null; var startAt = 0L; var dragging = false; val moved = PointF()
         var pose = ""; var since = 0L; var fired = false; var scrollAt = 0L; var twoAt = 0L
-        var raw: PointF? = null; var speed = 0f; var time = 0L
+        var raw: PointF? = null; val last = PointF(); var speed = 0f; var time = 0L
         var pending: Pair<PointF, PointF>? = null; var pendingAt = 0L
     }
     private val hands = arrayOf(Hand(), Hand())
@@ -91,7 +94,7 @@ class CamService : LifecycleService() {
                     w = bmp.width.toFloat(); h = bmp.height.toFloat()
                     val image = BitmapImageBuilder(bmp).build()
                     recognizer?.recognizeAsync(image, SystemClock.uptimeMillis())
-                    if (++frame % 3 == 0) {
+                    if (++frame % 6 == 0) {
                         val box = faces?.detect(image)?.detections()?.firstOrNull()?.boundingBox()
                         main.post { if (alive) face(box) }
                     }
@@ -127,13 +130,14 @@ class CamService : LifecycleService() {
 
     private fun handle(r: GestureRecognizerResult) {
         val touch = TouchService.instance ?: return
-        val found = r.landmarks().indices.sortedBy { r.landmarks()[it][0].x() }
+        val all = r.landmarks()
+        val found = all.indices.filter { all[it].size >= 21 }.sortedBy { all[it][0].x() }
         val slot = HashMap<Int, Int>()   // 손 칸(0=왼쪽, 1=오른쪽) -> 결과 번호
         if (found.size >= 2) { slot[0] = found[0]; slot[1] = found[1] }
         else if (found.size == 1) {
-            val x = r.landmarks()[0][0].x()
-            val near = (0..1).filter { hands[it].wrist != null }.minByOrNull { kotlin.math.abs(hands[it].wrist!!.x - x) }
-            slot[near ?: 0] = 0
+            val x = all[found[0]][0].x()
+            val near = (0..1).filter { hands[it].wrist != null }.minByOrNull { abs(hands[it].wrist!!.x - x) }
+            slot[near ?: 0] = found[0]
         }
         if (slot.isNotEmpty()) seenAt = SystemClock.uptimeMillis()
         for (i in 0..1) {
@@ -141,8 +145,14 @@ class CamService : LifecycleService() {
             if (n == null) {
                 hands[i].apply { wrist = null; start = null; raw = null; pose = "" }
                 touch.cursor(i, null, false)
-            } else track(touch, i, r.landmarks()[n], r.worldLandmarks().getOrNull(n) ?: emptyList(),
-                r.gestures().getOrNull(n)?.firstOrNull()?.let { if (it.score() > 0.5f) it.categoryName() else "" } ?: "")
+            } else {
+                // 결과 배열 길이가 손 개수보다 짧게 오는 경우가 있어 인덱스를 가드한다.
+                val p = all.getOrNull(n) ?: emptyList()
+                val q = r.worldLandmarks().getOrNull(n) ?: emptyList()
+                val model = r.gestures().getOrNull(n)?.firstOrNull()
+                    ?.let { if (it.score() > 0.5f) it.categoryName() else "" } ?: ""
+                track(touch, i, p, q, model)
+            }
         }
         if (slot.isEmpty()) touch.hideDots()
     }
@@ -166,13 +176,13 @@ class CamService : LifecycleService() {
         val still = hand.wrist?.let { hypot(it.x - wrist.x, it.y - wrist.y) < 0.04f } ?: false
         hand.wrist = wrist
         val index = ext(8); val middle = ext(12); val others = ext(16) || ext(20)
-        val two = index && middle && !others
+        val two = index && middle && !(ext(16) && ext(20))   // 약지가 살짝 펴져도 인정
         if (two) hand.twoAt = now
         val dx = (p[8].x() - p[5].x()) * w
         val dy = (p[8].y() - p[5].y()) * h
 
         val pose = when {
-            two || (hand.start != null && now - hand.twoAt < 250) -> "move"
+            two || (hand.pose == "move" && now - hand.twoAt < 250) -> "move"
             index && !middle && !others && abs(dy) > abs(dx) * 1.2f -> if (dy < 0) "up" else "down"
             !index && middle && !others -> "middle"
             model == "Open_Palm" || model == "Thumb_Up" || model == "Closed_Fist" -> model
@@ -187,7 +197,7 @@ class CamService : LifecycleService() {
             hand.raw = null; hand.start = null
             touch.cursor(i, c, false)
             if (pose == "up" || pose == "down") {   // 검지로 가리키는 동안 계속 스크롤
-                if (now - hand.since > 250 && now - hand.scrollAt > 650) {
+                if (now - hand.since > 400 && now - hand.scrollAt > 650) {
                     hand.scrollAt = now
                     val top = PointF(s.width() / 2f, s.height() * 0.3f)
                     val bottom = PointF(s.width() / 2f, s.height() * 0.7f)
@@ -208,32 +218,32 @@ class CamService : LifecycleService() {
             return
         }
 
-        // 터치패드 방식 + 손떨림 방지(One Euro 필터). 검지 뿌리를 써서 손가락을 붙여도 안 흔들림
-        val mx = p[5].x() * w
-        val my = p[5].y() * h
+        // 터치패드 방식 + 손떨림 방지. 두 손끝의 가운데는 붙였다 벌려도 거의 안 움직임
+        val mx = (p[8].x() + p[12].x()) / 2
+        val my = (p[8].y() + p[12].y()) / 2
         var moveX = 0f
         var moveY = 0f
         val old = hand.raw
-        if (old == null) { hand.raw = PointF(mx, my); hand.speed = 0f }
+        if (old == null) { hand.raw = PointF(mx, my); hand.last.set(mx, my); hand.speed = 0f }
         else {
-            val dt = ((now - hand.time) / 1000f).coerceAtLeast(0.01f)
-            hand.speed += (hypot(mx - old.x, my - old.y) / w / dt - hand.speed) * 0.5f
-            val cutoff = 0.8f + 6f * hand.speed           // 느리면 강하게, 빠르면 약하게 거름
+            val dt = ((now - hand.time) / 1000f).coerceIn(0.01f, 0.1f)
+            hand.speed += (hypot(mx - hand.last.x, my - hand.last.y) / dt - hand.speed) * 0.4f
+            val cutoff = 1.5f + 15f * hand.speed          // 멈추면 떨림 제거, 움직이면 즉시 반응
             val a = 1f / (1f + 1f / (6.283f * cutoff * dt))
             val nx = old.x + (mx - old.x) * a
             val ny = old.y + (my - old.y) * a
-            val gain = (1.6f + 3f * hand.speed).coerceAtMost(3.5f)   // 빨리 움직이면 더 멀리
-            moveX = (nx - old.x) / w * s.width() * gain
-            moveY = (ny - old.y) / h * s.height() * gain
+            val gain = sensitivity * (2.5f + 10f * hand.speed).coerceAtMost(7f)
+            moveX = (nx - old.x) * s.width() * gain
+            moveY = (ny - old.y) * s.height() * gain
             old.set(nx, ny)
-            if (hypot(moveX, moveY) < 3f) { moveX = 0f; moveY = 0f }   // 미세한 떨림 무시
+            hand.last.set(mx, my)
         }
         hand.time = now
 
-        // 클릭 중에는 60px 넘게 움직이기 전까지 커서 고정
+        // 클릭 중에는 100px 넘게 움직이기 전까지 커서 고정
         if (hand.start != null && !hand.dragging) {
             hand.moved.offset(moveX, moveY)
-            if (hand.moved.length() > 60f) { hand.dragging = true; moveX = hand.moved.x; moveY = hand.moved.y }
+            if (hand.moved.length() > 100f) { hand.dragging = true; moveX = hand.moved.x; moveY = hand.moved.y }
             else { moveX = 0f; moveY = 0f }
         }
         c.set((c.x + moveX).coerceIn(1f, s.width() - 1f), (c.y + moveY).coerceIn(1f, s.height() - 1f))

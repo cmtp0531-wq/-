@@ -41,7 +41,7 @@ class TouchService : AccessibilityService() {
                 for (k in 0..1) {
                     val t = target[k] ?: continue
                     val s = shown[k] ?: PointF(t.x, t.y).also { shown[k] = it }
-                    s.x += (t.x - s.x) * 0.45f; s.y += (t.y - s.y) * 0.45f   // 화면 주사율로 부드럽게
+                    s.x += (t.x - s.x) * 0.6f; s.y += (t.y - s.y) * 0.6f   // 화면 주사율로 부드럽게
                     if (kotlin.math.abs(t.x - s.x) + kotlin.math.abs(t.y - s.y) > 1) moving = true
                     paint.color = if (down[k]) Color.argb(230, 255, 70, 70) else Color.argb(200, 230, 240, 10)
                     c.drawCircle(s.x, s.y, if (down[k]) 20f else 30f, paint)

@@ -28,6 +28,16 @@ class MainActivity : Activity() {
         button("1. 접근성에서 '손터치' 켜기") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         button("2. 손 조종 시작") { startTracking() }
         button("정지") { stopService(Intent(this, CamService::class.java)) }
+        box.addView(TextView(this).apply { text = "커서 속도" })
+        box.addView(SeekBar(this).apply {
+            max = 100
+            progress = ((CamService.sensitivity - 0.4f) / 0.012f).toInt()
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar, v: Int, user: Boolean) { CamService.sensitivity = 0.4f + v * 0.012f }
+                override fun onStartTrackingTouch(b: SeekBar) {}
+                override fun onStopTrackingTouch(b: SeekBar) {}
+            })
+        }, 360, -2)
         view = WebView(this).apply { settings.javaScriptEnabled = true; loadUrl("file:///android_asset/clock.html") }
         setContentView(FrameLayout(this).apply {
             addView(view)
