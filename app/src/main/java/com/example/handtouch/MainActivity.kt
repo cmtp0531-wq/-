@@ -23,13 +23,15 @@ class MainActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        val box = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER; setPadding(20, 0, 20, 10) }
-        fun button(t: String, f: () -> Unit) = box.addView(Button(this).apply { text = t; setOnClickListener { f() } })
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER }
+        fun button(t: String, f: () -> Unit) = buttons.addView(Button(this).apply { text = t; setOnClickListener { f() } })
         button("1. 접근성에서 '손터치' 켜기") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         button("2. 손 조종 시작") { startTracking() }
         button("정지") { stopService(Intent(this, CamService::class.java)) }
-        box.addView(TextView(this).apply { text = "커서 속도" })
-        box.addView(SeekBar(this).apply {
+        // 커서 속도는 버튼과 같은 줄에 두면 화면 폭에 밀려 안 보여서 한 줄 따로 둔다.
+        val speed = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
+        speed.addView(TextView(this).apply { text = "커서 속도" })
+        speed.addView(SeekBar(this).apply {
             max = 100
             progress = ((CamService.sensitivity - 0.4f) / 0.012f).toInt()
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -37,7 +39,13 @@ class MainActivity : Activity() {
                 override fun onStartTrackingTouch(b: SeekBar) {}
                 override fun onStopTrackingTouch(b: SeekBar) {}
             })
-        }, 360, -2)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(20, 0, 20, 10)
+            addView(buttons, LinearLayout.LayoutParams(-1, -2))
+            addView(speed, LinearLayout.LayoutParams(-1, -2))
+        }
         view = WebView(this).apply { settings.javaScriptEnabled = true; loadUrl("file:///android_asset/clock.html") }
         setContentView(FrameLayout(this).apply {
             addView(view)
