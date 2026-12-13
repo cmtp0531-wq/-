@@ -13,8 +13,8 @@ android {
         applicationId = "com.example.handtouch"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 3
+        versionName = "3.0"
     }
 
     compileOptions {
@@ -24,30 +24,39 @@ android {
 }
 
 kotlin {
-    // JDK 툴체인을 따로 요구하지 않고, 자바 타깃과 Kotlin 타깃만 17로 맞춘다.
+    // 툴체인을 강제로 요구하지 않고 자바 타깃과 Kotlin 타깃만 17로 맞춘다.
+    // (Android Studio 번들 JDK가 21이어도 그대로 빌드된다.)
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
-// 손 인식 모델(hand_landmarker.task)은 용량이 커서 저장소에 넣지 않고 빌드할 때 받아 온다.
-val modelUrl =
-    "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
-val modelFile = layout.projectDirectory.file("src/main/assets/hand_landmarker.task")
+// 손 제스처·얼굴 인식 모델은 용량이 커서 저장소에 넣지 않고 빌드할 때 받아 온다.
+// v3 는 GestureRecognizer(gesture_recognizer.task)와 FaceDetector(blaze_face_short_range.tflite)를 쓴다.
+val mediapipeBase = "https://storage.googleapis.com/mediapipe-models/"
+val modelPaths = listOf(
+    "gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
+    "face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite"
+)
+val assetsDir = layout.projectDirectory.dir("src/main/assets")
 
 val downloadHandLandmarkerModel = tasks.register("downloadHandLandmarkerModel") {
     group = "build"
-    description = "MediaPipe 손 인식 모델을 src/main/assets 로 내려받는다."
-    outputs.file(modelFile)
+    description = "MediaPipe 손 제스처·얼굴 인식 모델을 src/main/assets 로 내려받는다."
+    outputs.files(modelPaths.map { assetsDir.file(it.substringAfterLast('/')) })
+
     doLast {
-        val out = modelFile.asFile
-        if (out.exists() && out.length() > 0L) return@doLast
-        out.parentFile.mkdirs()
-        val part = File(out.parentFile, out.name + ".part")
-        URI(modelUrl).toURL().openStream().use { input ->
-            part.outputStream().use { output -> input.copyTo(output) }
+        val outDir = assetsDir.asFile
+        outDir.mkdirs()
+        modelPaths.forEach { path ->
+            val out = File(outDir, path.substringAfterLast('/'))
+            if (out.exists() && out.length() > 0L) return@forEach
+            val part = File(outDir, out.name + ".part")
+            URI(mediapipeBase + path).toURL().openStream().use { input ->
+                part.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (!part.renameTo(out)) throw GradleException("모델 파일을 저장하지 못했습니다: $out")
         }
-        if (!part.renameTo(out)) throw GradleException("모델 파일을 저장하지 못했습니다: $out")
     }
 }
 
