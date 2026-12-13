@@ -12,15 +12,18 @@ import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.lifecycle.LifecycleService
 import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.components.containers.Landmark
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.facedetector.FaceDetector
 import com.google.mediapipe.tasks.vision.gesturerecognizer.GestureRecognizer
 import com.google.mediapipe.tasks.vision.gesturerecognizer.GestureRecognizerResult
-import com.google.mediapipe.tasks.vision.facedetector.FaceDetector
-import com.google.mediapipe.tasks.core.Delegate
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.sqrt
 
 class CamService : LifecycleService() {
     private companion object { const val TAG = "CamService" }
@@ -38,8 +41,9 @@ class CamService : LifecycleService() {
     private var actionAt = 0L
     private class Hand {
         var cur: PointF? = null; var wrist: PointF? = null
-        var start: PointF? = null; var startAt = 0L
-        var pose = ""; var since = 0L; var fired = false
+        var start: PointF? = null; var startAt = 0L; var dragging = false; val moved = PointF()
+        var pose = ""; var since = 0L; var fired = false; var scrollAt = 0L; var twoAt = 0L
+        var raw: PointF? = null; var speed = 0f; var time = 0L
         var pending: Pair<PointF, PointF>? = null; var pendingAt = 0L
     }
     private val hands = arrayOf(Hand(), Hand())
@@ -129,44 +133,70 @@ class CamService : LifecycleService() {
         else if (found.size == 1) {
             val x = r.landmarks()[0][0].x()
             val near = (0..1).filter { hands[it].wrist != null }.minByOrNull { kotlin.math.abs(hands[it].wrist!!.x - x) }
-            slot[near ?: if (x < 0.5f) 0 else 1] = 0
+            slot[near ?: 0] = 0
         }
         if (slot.isNotEmpty()) seenAt = SystemClock.uptimeMillis()
         for (i in 0..1) {
             val n = slot[i]
             if (n == null) {
-                hands[i].apply { cur = null; wrist = null; start = null; pose = "" }
+                hands[i].apply { wrist = null; start = null; raw = null; pose = "" }
                 touch.cursor(i, null, false)
-            } else track(touch, i, r.landmarks()[n], r.gestures().getOrNull(n)?.firstOrNull()?.let { if (it.score() > 0.5f) it.categoryName() else "" } ?: "")
+            } else track(touch, i, r.landmarks()[n], r.worldLandmarks().getOrNull(n) ?: emptyList(),
+                r.gestures().getOrNull(n)?.firstOrNull()?.let { if (it.score() > 0.5f) it.categoryName() else "" } ?: "")
         }
         if (slot.isEmpty()) touch.hideDots()
     }
 
-    private fun track(touch: TouchService, i: Int, p: List<NormalizedLandmark>, model: String) {
+    private fun track(touch: TouchService, i: Int, p: List<NormalizedLandmark>, q: List<Landmark>, model: String) {
+        if (p.size < 21 || q.size < 21) return   // 관절이 덜 읽힌 프레임은 건너뛴다
         val hand = hands[i]
         val other = hands[1 - i]
         val now = SystemClock.uptimeMillis()
-        fun d(a: Int, b: Int) = hypot((p[a].x() - p[b].x()) * w, (p[a].y() - p[b].y()) * h)
-        fun up(tip: Int) = d(tip, 0) > d(tip - 2, 0) * 1.1f
-        val size = d(0, 9).coerceAtLeast(1f)
-        val ratio = d(4, 8) / size
+        // 3D 좌표로 판정해서 손을 돌리거나 기울여도 인식됨
+        fun d(a: Int, b: Int): Float {
+            val x = q[a].x() - q[b].x(); val y = q[a].y() - q[b].y(); val z = q[a].z() - q[b].z()
+            return sqrt(x * x + y * y + z * z)
+        }
+        fun ext(tip: Int): Boolean {   // 가운데 마디가 60도 이내로 펴졌는지
+            val m = q[tip - 3]; val j = q[tip - 2]; val t = q[tip]
+            val dot = (j.x() - m.x()) * (t.x() - j.x()) + (j.y() - m.y()) * (t.y() - j.y()) + (j.z() - m.z()) * (t.z() - j.z())
+            return dot > 0.5f * d(tip - 3, tip - 2) * d(tip - 2, tip)
+        }
         val wrist = PointF(p[0].x(), p[0].y())
         val still = hand.wrist?.let { hypot(it.x - wrist.x, it.y - wrist.y) < 0.04f } ?: false
         hand.wrist = wrist
-        val pinching = if (hand.start == null) ratio < 0.3f && d(8, 0) > d(5, 0) * 1.2f else ratio < 0.45f
+        val index = ext(8); val middle = ext(12); val others = ext(16) || ext(20)
+        val two = index && middle && !others
+        if (two) hand.twoAt = now
+        val dx = (p[8].x() - p[5].x()) * w
+        val dy = (p[8].y() - p[5].y()) * h
 
         val pose = when {
-            pinching -> ""
-            up(12) && !up(8) && !up(16) && !up(20) -> "middle"
+            two || (hand.start != null && now - hand.twoAt < 250) -> "move"
+            index && !middle && !others && abs(dy) > abs(dx) * 1.2f -> if (dy < 0) "up" else "down"
+            !index && middle && !others -> "middle"
             model == "Open_Palm" || model == "Thumb_Up" || model == "Closed_Fist" -> model
             else -> ""
         }
         if (pose != hand.pose || (pose == "Open_Palm" && !still && !hand.fired)) { hand.pose = pose; hand.since = now; hand.fired = false }
-        if (pose != "") {
-            hand.start = null
-            touch.cursor(i, null, false)
+
+        val s = touch.screen()
+        val c = hand.cur ?: PointF(s.width() * (0.5f + 0.15f * i), s.height() * 0.5f).also { hand.cur = it }
+
+        if (pose != "move") {
+            hand.raw = null; hand.start = null
+            touch.cursor(i, c, false)
+            if (pose == "up" || pose == "down") {   // 검지로 가리키는 동안 계속 스크롤
+                if (now - hand.since > 250 && now - hand.scrollAt > 650) {
+                    hand.scrollAt = now
+                    val top = PointF(s.width() / 2f, s.height() * 0.3f)
+                    val bottom = PointF(s.width() / 2f, s.height() * 0.7f)
+                    touch.gesture(listOf(if (pose == "up") top to bottom else bottom to top), 250)
+                }
+                return
+            }
             val need = when (pose) { "middle" -> 250; "Thumb_Up" -> 400; else -> 600 }
-            if (!hand.fired && now - hand.since > need && now - actionAt > 2500) {
+            if (pose != "" && !hand.fired && now - hand.since > need && now - actionAt > 2500) {
                 hand.fired = true; actionAt = now
                 when (pose) {
                     "middle" -> emit("sulk")
@@ -177,29 +207,51 @@ class CamService : LifecycleService() {
             }
             return
         }
-        if (!up(8) && !pinching) { hand.start = null; hand.cur = null; touch.cursor(i, null, false); return }
 
-        val s = touch.screen()
-        fun map(v: Float, len: Int) = ((v - 0.2f) / 0.6f).coerceIn(0f, 1f) * (len - 2) + 1
-        val tx = map((p[4].x() + p[8].x()) / 2, s.width())
-        val ty = map((p[4].y() + p[8].y()) / 2, s.height())
-        val old = hand.cur ?: PointF(tx, ty)
-        val a = (hypot(tx - old.x, ty - old.y) / 150f).coerceIn(0.2f, 0.9f)   // 느리면 안 떨리게, 빠르면 바로 따라감
-        val c = PointF(old.x + (tx - old.x) * a, old.y + (ty - old.y) * a)
-        hand.cur = c
+        // 터치패드 방식 + 손떨림 방지(One Euro 필터). 검지 뿌리를 써서 손가락을 붙여도 안 흔들림
+        val mx = p[5].x() * w
+        val my = p[5].y() * h
+        var moveX = 0f
+        var moveY = 0f
+        val old = hand.raw
+        if (old == null) { hand.raw = PointF(mx, my); hand.speed = 0f }
+        else {
+            val dt = ((now - hand.time) / 1000f).coerceAtLeast(0.01f)
+            hand.speed += (hypot(mx - old.x, my - old.y) / w / dt - hand.speed) * 0.5f
+            val cutoff = 0.8f + 6f * hand.speed           // 느리면 강하게, 빠르면 약하게 거름
+            val a = 1f / (1f + 1f / (6.283f * cutoff * dt))
+            val nx = old.x + (mx - old.x) * a
+            val ny = old.y + (my - old.y) * a
+            val gain = (1.6f + 3f * hand.speed).coerceAtMost(3.5f)   // 빨리 움직이면 더 멀리
+            moveX = (nx - old.x) / w * s.width() * gain
+            moveY = (ny - old.y) / h * s.height() * gain
+            old.set(nx, ny)
+            if (hypot(moveX, moveY) < 3f) { moveX = 0f; moveY = 0f }   // 미세한 떨림 무시
+        }
+        hand.time = now
 
+        // 클릭 중에는 60px 넘게 움직이기 전까지 커서 고정
+        if (hand.start != null && !hand.dragging) {
+            hand.moved.offset(moveX, moveY)
+            if (hand.moved.length() > 60f) { hand.dragging = true; moveX = hand.moved.x; moveY = hand.moved.y }
+            else { moveX = 0f; moveY = 0f }
+        }
+        c.set((c.x + moveX).coerceIn(1f, s.width() - 1f), (c.y + moveY).coerceIn(1f, s.height() - 1f))
+
+        // 검지+중지 붙이기 = 누르기, 벌리기 = 떼기
+        val gap = d(8, 12) / d(0, 9).coerceAtLeast(0.01f)
         val from = hand.start
-        if (from == null && pinching) { hand.start = c; hand.startAt = now }
-        else if (from != null && !pinching) {
+        if (from == null && gap < 0.32f && now - hand.since > 150) {
+            hand.start = PointF(c.x, c.y); hand.startAt = now; hand.dragging = false; hand.moved.set(0f, 0f)
+        } else if (from != null && two && gap > 0.45f) {
             hand.start = null
             val held = now - hand.startAt
-            val tap = hypot(c.x - from.x, c.y - from.y) < 70f
-            val stroke = from to (if (tap) from else c)
+            val stroke = from to (if (hand.dragging) PointF(c.x, c.y) else from)
             val wait = other.pending?.takeIf { now - other.pendingAt < 700 }
             when {
                 other.start != null -> { hand.pending = stroke; hand.pendingAt = now }   // 양손 확대/축소
                 wait != null -> { other.pending = null; touch.gesture(listOf(wait, stroke), 300) }
-                tap -> touch.gesture(listOf(stroke), if (held > 700) 700 else 60)
+                !hand.dragging -> touch.gesture(listOf(stroke), if (held > 700) 700 else 60)
                 MainActivity.web == null -> touch.gesture(listOf(stroke), held.coerceIn(120, 500))
             }
         }
