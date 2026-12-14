@@ -350,20 +350,29 @@ class CamService : LifecycleService() {
         val c = hand.cur ?: PointF(s.width() * (0.5f + 0.12f * i), s.height() * 0.55f).also { hand.cur = it }
 
         // ── 검지 까딱 = 클릭 ─────────────────────────────────────────────
+        // 굽으면 ext(8) 이 꺼져서 'point' 자세가 깨진다. 그래서 "최근까지 커서 자세였는지"로 본다.
         val curl = straight(8)
-        val pointing = pose == "point" && now - hand.pointSince > 100     // 검지를 펴고 잠깐 있었을 때만
-        if (pointing && curl < 0.42f && !hand.bent) {
+        if (!hand.bent && curl < 0.42f && now - hand.pointAt < 420 && now - hand.pointSince > 120) {
             hand.bent = true
             hand.bentSince = now
         }
         if (hand.bent && curl > 0.78f) {
             val held = now - hand.bentSince
-            val fresh = now - hand.lastClick > 170 && now - hand.actedSince > 400
+            val free = hand.actedSince < hand.bentSince && now - hand.lastClick > 170
             hand.bent = false
-            if (fresh) {
-                hand.lastClick = now
-                hand.clickAt = now
-                if (held > 620) touch.longPress(c.x, c.y) else touch.click(c.x, c.y)
+            when {
+                // 빠르게 까딱 → 클릭
+                held <= 520 && free -> {
+                    hand.lastClick = now
+                    hand.clickAt = now
+                    touch.click(c.x, c.y)
+                }
+                // 오래 굽혔다 펴면 길게 누르기 (그 사이 뒤로가기 같은 동작이 없었을 때)
+                held in 620L..3000L && free -> {
+                    hand.lastClick = now
+                    hand.clickAt = now
+                    touch.longPress(c.x, c.y)
+                }
             }
         }
 
@@ -411,7 +420,7 @@ class CamService : LifecycleService() {
                     "jarvis" -> 700
                     else -> 600
                 }
-                if (pose.isNotEmpty() && !hand.fired && !(hand.bent && pose == "fist") && now - hand.since > need) {
+                if (pose.isNotEmpty() && !hand.fired && now - hand.since > need) {
                     val back = pose == "fist" || pose == "pinky"
                     val ok = if (back) now - backAt > 850 else now - actionAt > 380
                     if (ok) {
