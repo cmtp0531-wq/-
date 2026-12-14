@@ -100,9 +100,13 @@ class ChatEngine(
     private fun requestBody(): JSONObject {
         val gen = JSONObject()
             .put("temperature", 0.9)
-            .put("maxOutputTokens", 1024)
-        // 2.5 모델은 생각(thinking)에 답을 다 써 버리지 않게 끈다.
-        if (modelName().contains("2.5")) gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+            .put("maxOutputTokens", 2048)
+        // 2.5 flash 는 생각(thinking)에 답을 다 써 버리지 않게 끈다.
+        // (2.5 pro 는 thinkingBudget 0 을 허용하지 않아 그대로 둔다)
+        val m = modelName()
+        if (m.contains("2.5") && m.contains("flash")) {
+            gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+        }
         val body = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemText()))))
             .put("contents", JSONArray(contents.toString()))
