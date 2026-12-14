@@ -293,10 +293,14 @@ class TouchService : AccessibilityService() {
         return runCatching { n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b) }.getOrDefault(false)
     }
 
-    /** 입력 후 엔터(검색·전송 대신 키보드의 엔터) */
+    /**
+     * 입력 뒤 엔터 대신, 화면에 있는 '검색'·'확인'·'완료' 같은 버튼을 찾아 누른다.
+     * (접근성 API 로는 키보드 엔터를 직접 보낼 수 없어서 이렇게 처리한다.)
+     */
     fun enter(): Boolean {
-        val n = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
-        return runCatching { n.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER) }.getOrDefault(false)
+        val want = Regex("검색|확인|완료|이동|Go|Search|Enter|Done", RegexOption.IGNORE_CASE)
+        val hit = nodes().firstOrNull { it.isClickable && want.containsMatchIn(label(it)) } ?: return false
+        return runCatching { hit.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
     }
 
     /** 접근성 서비스 자체를 끄는 화면(설정)을 연다 */

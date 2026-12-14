@@ -54,7 +54,7 @@ object Ui {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         background = round(c, Color.rgb(20, 20, 20), 12, LINE)
         setPadding(dp(c, 14), dp(c, 10), dp(c, 14), dp(c, 10))
-        singleLine = true
+        setSingleLine(true)
         inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         else InputType.TYPE_CLASS_TEXT
     }
