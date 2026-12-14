@@ -67,14 +67,14 @@ class Prefs(ctx: Context) {
         }
 
     var geminiModel: String
-        get() = p.getString("geminiModel", DEFAULT_MODEL) ?: DEFAULT_MODEL
+        get() = fixModel(p.getString("geminiModel", DEFAULT_MODEL) ?: DEFAULT_MODEL)
         set(v) {
             put("geminiModel", v.trim().ifBlank { DEFAULT_MODEL })
         }
 
     /** 채팅창이 쓰는 일반 텍스트 모델 (자비스의 live 모델과 따로 둔다) */
     var chatModel: String
-        get() = p.getString("chatModel", DEFAULT_CHAT_MODEL) ?: DEFAULT_CHAT_MODEL
+        get() = fixChatModel(p.getString("chatModel", DEFAULT_CHAT_MODEL) ?: DEFAULT_CHAT_MODEL)
         set(v) {
             put("chatModel", v.trim().ifBlank { DEFAULT_CHAT_MODEL })
         }
@@ -87,9 +87,13 @@ class Prefs(ctx: Context) {
         }
 
     var elevenVoice: String
-        get() = p.getString("elevenVoice", DEFAULT_VOICE) ?: DEFAULT_VOICE
+        get() = (p.getString("elevenVoice", DEFAULT_VOICE) ?: DEFAULT_VOICE).let {
+            // v10: 예전에 저장된 구형 Default 보이스(pNIn...)는 새 계정에서 404 가 나므로 됨을 살린다.
+            if (it.trim() == OLD_VOICE) DEFAULT_VOICE else it
+        }
         set(v) {
-            put("elevenVoice", v.trim().ifBlank { DEFAULT_VOICE })
+            val t = v.trim()
+            put("elevenVoice", if (t.isBlank() || t == OLD_VOICE) DEFAULT_VOICE else t)
         }
 
     // ── 커서 ────────────────────────────────────────────────────────────────
@@ -103,13 +107,33 @@ class Prefs(ctx: Context) {
 
     companion object {
         /** 사용자가 키를 넣기 전에도 열리도록 두는 기본 모델 이름. 설정에서 바로 바꿀 수 있다. */
-        const val DEFAULT_MODEL = "models/gemini-2.0-flash-live-001"
+        const val DEFAULT_MODEL = "models/gemini-4-live"
 
         /** 채팅창 기본 모델. live 모델 이름을 넣어도 ChatEngine 이 이 이름으로 바꿔 부른다. */
-        const val DEFAULT_CHAT_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_CHAT_MODEL = "gemini-3.8-flash"
 
-        /** ElevenLabs 기본 목소리(Adam). 설정에서 Voice ID 로 바꿀 수 있다. */
-        const val DEFAULT_VOICE = "pNInz6obpgDQGcFmaJgB"
+        /** v10: 2025-12-09 에 종료(shutdown)된 옛 기본 live 모델. 저장된 값을 만나면 DEFAULT_MODEL 로 살린다. */
+        const val OLD_MODEL = "models/gemini-2.0-flash-live-001"
+
+        /** v10: 2026-12-01 에 deprecated 된 옛 채팅 기본 모델. 만나면 DEFAULT_CHAT_MODEL 로 살린다. */
+        const val OLD_CHAT_MODEL = "gemini-2.5-flash"
+
+        /** ElevenLabs 기본 목소리(Warren, Infinity 보이스). 무료 API 로도 바로 동작한다. */
+        const val DEFAULT_VOICE = "7QN34D2r3hCNwbOYIeK0"
+
+        /** v10: 2026년 3월 이후 만들어진 계정에서 404·만료되는 구형 Default 보이스 */
+        const val OLD_VOICE = "pNInz6obpgDQGcFmaJgB"
+
+        /** v10: 모델 이름을 아직 못 받은 기기에서 자동 보정하는 함수 ("models/" 가 불거나 빠져도 같게 본다). */
+        private fun fixModel(v: String): String {
+            val bare = v.trim().removePrefix("models/")
+            return if (bare == OLD_MODEL.removePrefix("models/")) DEFAULT_MODEL else v
+        }
+
+        private fun fixChatModel(v: String): String {
+            val bare = v.trim().removePrefix("models/")
+            return if (bare == OLD_CHAT_MODEL) DEFAULT_CHAT_MODEL else v
+        }
 
         /** ElevenLabs 모델. 한국어가 되면서 빠른 모델. */
         const val ELEVEN_MODEL = "eleven_flash_v2_5"

@@ -338,7 +338,7 @@ class MainActivity : Activity() {
         val liveModel = Ui.field(this, "자비스(라이브) 모델", prefs.geminiModel)
         box.addView(liveModel, LinearLayout.LayoutParams(-1, -2))
         box.addView(Ui.space(this, 4))
-        box.addView(Ui.text(this, "채팅은 gemini-2.5-flash 같은 보통 모델, 자비스는 -live 모델을 써.", 11.5f, Ui.SUB))
+        box.addView(Ui.text(this, "채팅은 gemini-3.8-flash 같은 보통 모델, 자비스는 models/gemini-4-live 처럼 -live 모델을 써.", 11.5f, Ui.SUB))
 
         box.addView(Ui.space(this, 14))
         val save = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }

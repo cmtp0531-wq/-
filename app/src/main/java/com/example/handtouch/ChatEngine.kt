@@ -32,6 +32,9 @@ class ChatEngine(
         const val TAG = "ChatEngine"
         const val MAX_ROUNDS = 6
         const val KEEP_TURNS = 24
+
+        /** v10: 설정 모델이 404·지원 안 함으로 되면 한 번만 더 시도하는 안전망 모델 */
+        const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -46,8 +49,12 @@ class ChatEngine(
     private var contents = JSONArray()
     private var busy = false
 
+    /** 404·모델 관련 400 이 난 뒤 이 대화에서 쓸 대체 모델 (없으면 null) */
+    @Volatile private var forced: String? = null
+
     fun clear() {
         contents = JSONArray()
+        forced = null
     }
 
     /** 채팅 한 줄을 보낸다. 대답은 onReply, 문제는 onError 로 온다(둘 다 메인 스레드). */
@@ -72,11 +79,23 @@ class ChatEngine(
     // ── 요청 ────────────────────────────────────────────────────────────────
     /** 설정에 live 모델이나 models/ 접두사가 있어도 채팅용 모델 이름으로 맞춘다. */
     private fun modelName(): String {
+        forced?.let { return it }
         var m = prefs.chatModel.trim().removePrefix("models/")
         if (!m.startsWith("gemini", true)) m = Prefs.DEFAULT_CHAT_MODEL
         val bad = listOf("live", "tts", "image", "embedding", "veo", "imagen")
         if (bad.any { m.contains(it, true) }) m = Prefs.DEFAULT_CHAT_MODEL
         return m
+    }
+
+    /** 모델 이름 때문에 생긴 실패인지 (404, 또는 모델을 못 쓴다는 400) */
+    private fun modelBroken(code: Int, raw: String): Boolean {
+        if (code == 404) return true
+        if (code != 400) return false
+        val msg = runCatching {
+            JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
+        }.getOrDefault("").lowercase()
+        return msg.contains("model") || msg.contains("not found") ||
+                msg.contains("not supported") || msg.contains("unsupported")
     }
 
     private fun systemText(): String {
@@ -117,7 +136,7 @@ class ChatEngine(
         return body
     }
 
-    private fun ask(round: Int) {
+    private fun ask(round: Int, canFallback: Boolean = true) {
         val req = Request.Builder()
             .url("https://generativelanguage.googleapis.com/v1beta/models/${modelName()}:generateContent")
             .header("x-goog-api-key", prefs.geminiKey)
@@ -130,9 +149,20 @@ class ChatEngine(
 
             override fun onResponse(call: Call, res: Response) {
                 res.use { r ->
+                    val code = r.code
                     val raw = runCatching { r.body?.string().orEmpty() }.getOrDefault("")
                     if (!r.isSuccessful) {
-                        main.post { fail(readError(r.code, raw)) }
+                        // v10: 모델 이름이 수명이 다한 경우(404·모델 관련 400)에는 한 번만 조용히 더 시도한다.
+                        val fallback = canFallback && modelBroken(code, raw)
+                        main.post {
+                            if (fallback) {
+                                Log.w(TAG, "모델 ${modelName()} 실패($code) → $FALLBACK_MODEL 로 한 번 더 시도합니다")
+                                forced = FALLBACK_MODEL
+                                ask(round, canFallback = false)
+                            } else {
+                                fail(readError(code, raw))
+                            }
+                        }
                         return
                     }
                     main.post {
@@ -179,7 +209,9 @@ class ChatEngine(
             if (fc != null) {
                 val name = fc.optString("name")
                 if (name.isNotBlank()) {
-                    keep.put(JSONObject().put("functionCall", fc))
+                    // v10: functionCall 만 새로 만들면 Gemini 3.x 가 함께 주는 thoughtSignature 가 날아가
+                    //      도구 결과를 보내는 2라운드에서 400 이 났다 → 원본 part 를 통째로 보관한다.
+                    keep.put(p)
                     calls.add(name to (fc.optJSONObject("args") ?: JSONObject()))
                 }
             } else if (p.has("text")) {

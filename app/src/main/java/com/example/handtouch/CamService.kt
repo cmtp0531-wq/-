@@ -39,12 +39,19 @@ import kotlin.math.sqrt
 /**
  * 앞면 카메라로 손·얼굴을 읽어 커서·제스처·캐릭터·자비스를 움직이는 포그라운드 서비스.
  *
- * v8 손동작
+ * v10 손동작 (핵심 4가지만 남긴다. 나머지 제스처는 손이 바뀌는 프레임에서
+ *             엉뚱하게 발동해 "지맘대로" 눌리는 원인이었으므로 걷어냈다.)
  *  - 검지 하나 펴고 움직이기 : 커서 이동 (터치패드 상대이동 + One Euro 손떨림 보정)
- *  - 검지 까딱                : 클릭 (굽혔다 50~550ms 안에 펴면 클릭, 600ms 넘게 굽혔다 떼면 길게 누르기)
- *  - 검지+중지 펴고 밀기       : 위/아래/좌/우 스크롤
- *  - 주먹 쥐기                : 뒤로가기 (0.4초 이상 유지 + 0.8초 쿨다운)
- *  - 엄지척 / 가운뎃손가락 / 손바닥 / 검지·중지·약지 / 새끼손가락 / 엄지+새끼 : 기존 동작
+ *  - 검지 까딱                : 클릭 (굽혔다 60~600ms 안에 펴면 클릭, 650ms 넘게 굽혔다 떼면 길게 누르기)
+ *  - 검지+중지 펴고 밀기       : 위/아래/좌/우 스크롤 (80ms 이상 안정될 때만 진입)
+ *  - 꽉 쥔 주먹               : 뒤로가기 (550ms 이상 유지 + 1000ms 쿨다운 + 앞 동작 뒤 700ms 조용한 시간)
+ *
+ * v10 안정화
+ *  - 검지 굽힘 임계값을 현실화(CURL_BENT 0.20 / CURL_OPEN 0.48): 편 손가락이 살짝 힘만 빠져도
+ *    클릭으로 오발되거나 빨간 점에 갇히던 문제를 없앤다.
+ *  - 중지·약지·새끼 펴짐에 히스테리시스(켤 때 0.55 / 끌 때 0.30)를 둬 point ↔ scroll 이 1프레임마다 오가지 않게 한다.
+ *  - 손이 1~2프레임 끊겨도 150ms 유예를 두고 커서 상태를 유지한다(리셋·튐 방지).
+ *  - 한 프레임 이동량을 ±85px 로 제한하고 데드존을 0.0012 로 올려, 이상치 랜드마크가 들어와도 커서가 화면 밖으로 튀지 않는다.
  *
  * v8 에서 스레드를 나눴습니다.
  *  - camExec  : 카메라 프레임 → 비트맵 → GestureRecognizer (실시간, 이 스레드는 절대 막지 않는다)
@@ -56,7 +63,7 @@ class CamService : LifecycleService() {
         private const val TAG = "CamService"
 
         /** 로그에 찍히는 빌드 표식. 어느 빌드가 폰에 올라갔는지 확인할 때 쓴다. */
-        const val BUILD_TAG = "v9"
+        const val BUILD_TAG = "v10"
 
         /** 손 조종이 돌고 있는지. 앱 첫 화면의 상태 점이 이 값을 본다. */
         @Volatile var running = false
@@ -64,14 +71,35 @@ class CamService : LifecycleService() {
         /** 커서 감도(배율). 앱 설정의 슬라이더가 이 값을 바꾼다. */
         @Volatile var sensitivity = Prefs.DEFAULT_SENSITIVITY
 
-        /** 검지 굽힘 판정. 이보다 굽으면 누름, 이보다 펴지면 뗌 (히스테리시스) */
-        private const val CURL_BENT = 0.65f
-        private const val CURL_OPEN = 0.80f
+        /**
+         * 검지 굽힘 판정. 이보다 굽으면 누름, 이보다 펴지면 뗌 (히스테리시스)
+         * v10: 0.65/0.80 은 검지를 편 상태에서도 조금만 힘을 빼면 아래로 내려가 오발되고,
+         *      0.80 을 못 넘어 빨간 점에 갇히는 원인이었다 → 확실히 굽혔을 때만(약 78° 이상) 누르고,
+         *      자연스럽게 펴면(약 61° 위) 즉시 뗀다.
+         */
+        private const val CURL_BENT = 0.20f
+        private const val CURL_OPEN = 0.48f
 
         /** 까딱 유지 시간(ms) → 클릭 / 길게 누르기 */
-        private const val CLICK_MIN = 50L
-        private const val CLICK_MAX = 550L
-        private const val HOLD_MIN = 600L
+        private const val CLICK_MIN = 60L
+        private const val CLICK_MAX = 600L
+        private const val HOLD_MIN = 650L
+
+        /** 중지·약지·새끼 펴짐 판정 히스테리시스: 켤 때 이 위, 이미 켜져 있으면 이 아래로 내려가야 끈다 */
+        private const val EXT_ON = 0.55f
+        private const val EXT_OFF = 0.30f
+
+        /** 검지+중지 스크롤은 이만큼 안정적으로 유지돼야 진입한다(1프레임 흔들림 방지) */
+        private const val SCROLL_STABLE = 80L
+
+        /** 주먹 뒤로가기: 유지 시간 · 쿨다운 · 앞 동작 뒤 조용한 시간 */
+        private const val FIST_HOLD = 550L
+        private const val BACK_COOLDOWN = 1000L
+        private const val QUIET_AFTER_ACTION = 700L
+
+        /** 손 감지가 1~2프레임 끊겨도 이만큼은 버틴다(커서 리셋·튐 방지), 그리고 한 프레임 최대 이동량(px) */
+        private const val MISS_GRACE = 150L
+        private const val MAX_STEP = 85f
 
         /** 얼굴은 이 주기로만 본다. 손 제스처에 렉을 주지 않기 위해서. */
         private const val FACE_PERIOD = 2000L
@@ -145,6 +173,17 @@ class CamService : LifecycleService() {
         var scrollY = 0f
         var scrollAt = 0L
 
+        // 손가락 펴짐 히스테리시스 상태 (중지·약지·새끼)
+        var middleOn = false
+        var ringOn = false
+        var pinkyOn = false
+
+        /** 손이 안 보이기 시작한 시각(0이면 보이는 중). 150ms 유예 판정에 쓴다. */
+        var missingSince = 0L
+
+        /** 검지+중지 스크롤 후보가 된 시각(0이면 후보 아님) */
+        var scrollCand = 0L
+
         /** 손을 놓쳤을 때: 커서 자리는 남기고 움직임·누름 상태만 초기화 */
         fun forget() {
             wrist = null
@@ -156,6 +195,10 @@ class CamService : LifecycleService() {
             scrollRaw = null
             scrollX = 0f
             scrollY = 0f
+            scrollCand = 0L
+            middleOn = false
+            ringOn = false
+            pinkyOn = false
             fx.reset()
             fy.reset()
         }
@@ -379,6 +422,7 @@ class CamService : LifecycleService() {
     private fun handle(r: GestureRecognizerResult) {
         val touch = TouchService.instance ?: return
         val all = r.landmarks()
+        val now = SystemClock.uptimeMillis()
         val found = all.indices.filter { all[it].size >= 21 }.sortedBy { all[it][0].x() }
         val slot = HashMap<Int, Int>()   // 손 칸(0=왼쪽, 1=오른쪽) -> 결과 번호
         if (found.size >= 2) {
@@ -388,13 +432,22 @@ class CamService : LifecycleService() {
             val near = (0..1).filter { hands[it].wrist != null }.minByOrNull { abs(hands[it].wrist!!.x - x) }
             slot[near ?: 0] = found[0]
         }
-        if (slot.isNotEmpty()) seenAt = SystemClock.uptimeMillis()
+        if (slot.isNotEmpty()) seenAt = now
         for (i in 0..1) {
             val n = slot[i]
+            val hand = hands[i]
             if (n == null) {
-                hands[i].forget()
-                touch.cursor(i, null, false)
+                // v10: 1~2프레임 순간 끊김으로 곧바로 리셋하면 커서가 홱 튄다.
+                //      150ms 유예 뒤에야 초기화하고, 그 전에는 커서·제스처 상태를 그대로 둔다.
+                if (hand.missingSince == 0L) hand.missingSince = now
+                if (now - hand.missingSince >= MISS_GRACE &&
+                    (hand.wrist != null || hand.pose.isNotEmpty() || hand.bent || hand.raw != null)
+                ) {
+                    hand.forget()
+                    touch.cursor(i, null, false)
+                }
             } else {
+                hand.missingSince = 0L
                 // 결과 배열 길이가 손 개수보다 짧게 오는 경우가 있어 인덱스를 가드한다.
                 val p = all.getOrNull(n) ?: emptyList()
                 val q = r.worldLandmarks().getOrNull(n) ?: emptyList()
@@ -403,7 +456,8 @@ class CamService : LifecycleService() {
                 track(touch, i, p, q, model)
             }
         }
-        if (slot.isEmpty()) touch.hideDots()
+        val allGone = hands.all { it.missingSince != 0L && now - it.missingSince >= MISS_GRACE }
+        if (slot.isEmpty() && allGone) touch.hideDots()
     }
 
     private fun track(touch: TouchService, i: Int, p: List<NormalizedLandmark>, q: List<Landmark>, model: String) {
@@ -429,35 +483,50 @@ class CamService : LifecycleService() {
             val n2 = sqrt(v2x * v2x + v2y * v2y + v2z * v2z)
             return dot / (n1 * n2).coerceAtLeast(1e-6f)
         }
-        fun ext(tip: Int) = straight(tip) > 0.5f
+        /**
+         * 중지·약지·새끼 펴짐 판정(히스테리시스).
+         * 켜진 손가락은 EXT_OFF 아래로 내려가야 꺼지고, 꺼진 손가락은 EXT_ON 을 넘어야 켜진다.
+         * → 손을 흔들거나 두 손가락을 편 상태에서 1프레임 흔들려도 point ↔ scroll 이 오가지 않는다.
+         */
+        fun flex(tip: Int, on: Boolean) = if (on) straight(tip) > EXT_OFF else straight(tip) > EXT_ON
 
         hand.wrist = PointF(p[0].x(), p[0].y())
         val size = d(0, 9).coerceAtLeast(0.01f)
-        val index = ext(8)
-        val middle = ext(12)
-        val ring = ext(16)
-        val pinky = ext(20)
+        val index = straight(8) > 0.5f
+        val middle = flex(12, hand.middleOn)
+        val ring = flex(16, hand.ringOn)
+        val pinky = flex(20, hand.pinkyOn)
+        hand.middleOn = middle
+        hand.ringOn = ring
+        hand.pinkyOn = pinky
         val curl = straight(8)   // 검지가 곧은 정도: 1=곧게 폄, 0=직각, 음수=접음
         // 손끝이 손바닥(관절 9)에서 얼마나 떨어져 있는지 → 주먹 판정
         val fold = (d(9, 8) + d(9, 12) + d(9, 16) + d(9, 20)) / 4f / size
 
-        val pose = when {
-            model == "Thumb_Up" -> "thumbup"
-            index && pinky && !middle && !ring && minOf(d(4, 12), d(4, 16)) < 0.6f * size -> "hello"   // 엄지+새끼
-            index && middle && ring && !pinky -> "jarvis"
+        // v10: 핵심 4동작만. 손 전환 프레임에서 엉뚱하게 발동하던 palm·pinky·jarvis·middle·thumbup·hello 는 없앴다.
+        var pose = when {
             index && middle && !ring && !pinky -> "scroll"     // 두 손가락 = 스크롤
             index && !middle && !ring && !pinky -> "point"     // 검지 하나 = 커서
-            !index && middle && !ring && !pinky -> "middle"
-            !index && !middle && !ring && pinky -> "pinky"
-            model == "Open_Palm" -> "palm"
-            !index && fold < (if (hand.pose == "fist") 1.55f else 1.22f) -> "fist"
+            !index && !middle && !ring && !pinky && fold < 1.05f -> "fist"   // 꽉 쥔 주먹 = 뒤로가기
             else -> ""
+        }
+        // 스크롤 진입은 80ms 이상 안정적으로 유지될 때만. 그 전까지는 이전 동작(검지 커서)을 따른다.
+        if (pose == "scroll" && hand.pose != "scroll") {
+            if (hand.scrollCand == 0L) hand.scrollCand = now
+            if (now - hand.scrollCand < SCROLL_STABLE) pose = "point"
+        } else if (pose != "scroll") {
+            hand.scrollCand = 0L
         }
         if (pose != hand.pose) {
             hand.pose = pose
             hand.since = now
             hand.fired = false
             if (pose == "point") hand.pointSince = now
+            if (pose != "scroll") {
+                hand.scrollRaw = null
+                hand.scrollX = 0f
+                hand.scrollY = 0f
+            }
         }
 
         val s = touch.screen()
@@ -467,7 +536,7 @@ class CamService : LifecycleService() {
         // 검지를 굽히면 다른 손가락 판정이 흐트러져 손이 '주먹'으로 보인다.
         // 그래서 굽힘을 가장 먼저 잡고, 굽힌 동안에는 어떤 포즈 동작도 실행하지 않는다
         // (이게 예전에 뒤로가기가 눌리던 원인이었다).
-        val wasPointing = (pose == "point" || now - hand.pointAt < 350L) && now - hand.pointSince > 90L
+        val wasPointing = (pose == "point" || now - hand.pointAt < 350L) && now - hand.pointSince > 150L
         if (!hand.bent && wasPointing && curl < CURL_BENT) {
             hand.bent = true
             hand.bentAt = now
@@ -537,7 +606,9 @@ class CamService : LifecycleService() {
                 // 아래에서 커서를 옮긴다
             }
 
-            else -> {
+            "fist" -> {
+                // v10: 꽉 쥔 주먹 = 뒤로가기. 오발을 막기 위해 550ms 이상 유지 +
+                //      1000ms 쿨다운 + 까딱·스크롤 같은 앞 동작 뒤 700ms 조용한 시간을 모두 만족할 때만 실행한다.
                 hand.raw = null
                 hand.scrollRaw = null
                 hand.fx.reset()
@@ -545,34 +616,29 @@ class CamService : LifecycleService() {
                 hand.scrollX = 0f
                 hand.scrollY = 0f
                 touch.cursor(i, c, false)
-                val need = when (pose) {
-                    "middle" -> 200
-                    "thumbup", "pinky" -> 320
-                    "hello" -> 380
-                    "palm" -> 420
-                    "fist" -> 400
-                    "jarvis" -> 700
-                    else -> 600
+                val quiet = now - hand.bentAt > QUIET_AFTER_ACTION &&
+                        now - hand.lastClick > QUIET_AFTER_ACTION &&
+                        now - hand.actedSince > QUIET_AFTER_ACTION
+                if (!hand.fired && now - hand.since >= FIST_HOLD && now - backAt > BACK_COOLDOWN && quiet) {
+                    hand.fired = true
+                    hand.actedSince = now
+                    backAt = now
+                    touch.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                 }
-                if (pose.isNotEmpty() && !hand.fired && now - hand.since > need) {
-                    val back = pose == "fist" || pose == "pinky"
-                    // 까딱·클릭 직후에는 주먹이 뒤로가기로 새지 않게 조용한 시간을 둔다
-                    val quiet = now - hand.bentAt > 600L && now - hand.lastClick > 500L
-                    val ok = if (back) now - backAt > 800L && quiet else now - actionAt > 380
-                    if (ok) {
-                        hand.fired = true
-                        hand.actedSince = now
-                        if (back) backAt = now else actionAt = now
-                        when (pose) {
-                            "middle" -> emit("sulk")
-                            "thumbup" -> emit("study")
-                            "palm" -> touch.capture()
-                            "hello" -> speak("안녕하세요 " + (prefs.currentUser.ifBlank { prefs.name.ifBlank { "주인" } }) + "님")
-                            "jarvis" -> toggleJarvis()
-                            "fist", "pinky" -> touch.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                        }
-                    }
-                }
+                return
+            }
+
+            else -> {
+                // 핵심 4동작에 해당하지 않는 손 모양: 상태만 정리하고 아무 동작도 하지 않는다.
+                // (예전 v9 는 여기서 palm·pinky·jarvis·middle·thumbup·hello 를 실행해 "지맘대로" 눌렸다)
+                hand.raw = null
+                hand.scrollRaw = null
+                hand.fx.reset()
+                hand.fy.reset()
+                hand.scrollX = 0f
+                hand.scrollY = 0f
+                hand.scrollCand = 0L
+                touch.cursor(i, c, false)
                 return
             }
         }
@@ -596,11 +662,11 @@ class CamService : LifecycleService() {
             val inst = hypot(mx - hand.last.x, my - hand.last.y) / dt
             hand.speed += (inst - hand.speed) * 0.4f
             val norm = (hand.speed / (0.35f + hand.speed)).coerceIn(0f, 1f)   // 0=정지, 1=빠름
-            val gain = sensitivity * (3.2f + 12f * norm)                       // 천천히 3.2배, 빠르게 15배(×감도)
+            val gain = sensitivity * (2.5f + 9.0f * norm)                      // 천천히 2.5배, 빠르게 11.5배(×감도). v10: 더 차분하게
             val dx = fx - old.x
             val dy = fy - old.y
-            if (abs(dx) > 0.0006f) moveX = dx * s.width() * gain
-            if (abs(dy) > 0.0006f) moveY = dy * s.height() * gain
+            if (abs(dx) > 0.0012f) moveX = dx * s.width() * gain               // v10: 미세 떨림 데드존
+            if (abs(dy) > 0.0012f) moveY = dy * s.height() * gain
             old.set(fx, fy)
             hand.last.set(mx, my)
         }
@@ -608,6 +674,9 @@ class CamService : LifecycleService() {
 
         // 클릭하는 순간에는 커서가 흔들리지 않게 잠깐 잠근다
         if (now - hand.clickAt < 200L) { moveX = 0f; moveY = 0f }
+        // v10: 이상치 랜드마크가 들어와도 커서가 화면 밖으로 홱 튀지 않게 한 프레임 이동량을 제한한다.
+        moveX = moveX.coerceIn(-MAX_STEP, MAX_STEP)
+        moveY = moveY.coerceIn(-MAX_STEP, MAX_STEP)
         c.set((c.x + moveX).coerceIn(4f, s.width() - 4f), (c.y + moveY).coerceIn(4f, s.height() - 4f))
         touch.cursor(i, c, false)
         if (now - jsAt > 55L) {   // 캐릭터 화면 호출은 초당 18번까지만

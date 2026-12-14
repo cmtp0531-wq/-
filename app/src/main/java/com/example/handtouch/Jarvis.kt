@@ -39,9 +39,16 @@ class Jarvis(
     private val main = Handler(Looper.getMainLooper())
     private var ws: WebSocket? = null
 
-    /** 설정에서 "models/" 없이 적어도 되게 맞춰 준다. */
+    /**
+     * 설정에서 "models/" 없이 적어도 되게 맞춰 준다.
+     * v10: 이미 종료된 옛 기본 live 모델(gemini-2.0-flash-live-001)이 저장돼 있으면 새 기본 모델로 살린다.
+     */
     private val modelName: String
-        get() = if (model.startsWith("models/")) model else "models/$model"
+        get() {
+            var m = model.trim().removePrefix("models/")
+            if (m == Prefs.OLD_MODEL.removePrefix("models/")) m = Prefs.DEFAULT_MODEL.removePrefix("models/")
+            return "models/$m"
+        }
     @Volatile private var on = true
     @Volatile private var stopped = false
     @Volatile private var playUntil = 0L
@@ -180,11 +187,23 @@ class Jarvis(
 
     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
         Log.w(TAG, "자비스 연결 실패", t)
-        if (on) { on = false; fail("자비스 연결 실패 (키·모델 이름을 확인해 주세요)") }
+        if (on) {
+            on = false
+            // v10: "연결 실패"만 띄우면 원인을 알 수 없다 → 실제 사유/코드를 함께 보여 준다.
+            val why = response?.let { "${it.code} ${it.message}".trim() }
+                ?: t.message?.take(80)
+                ?: "키·모델 이름을 확인해 주세요"
+            fail("자비스 연결 실패 (${why.take(100)})")
+        }
     }
 
     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-        if (on) { on = false; fail("자비스 연결 종료") }
+        Log.w(TAG, "자비스 연결 종료 ($code: $reason)")
+        if (on) {
+            on = false
+            // v10: 종료 코드와 서버가 준 이유를 같이 보여 준다(모델 이름·권한 문제를 바로 알 수 있게).
+            fail(if (reason.isBlank()) "자비스 연결 종료 ($code)" else "자비스 연결 종료 ($code: ${reason.take(80)})")
+        }
     }
 
     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
