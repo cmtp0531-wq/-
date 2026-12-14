@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
@@ -56,6 +57,11 @@ class Speaker(private val ctx: Context, private val prefs: Prefs) {
     private var ttsReady = false
     private var pendingLocal: String? = null
 
+    // 같은 안내를 대답할 때마다 반복하지 않는다(채팅창이 시끄러워지지 않게).
+    private var noKeyNoted = false
+    private var lastNote = ""
+    private var lastNoteAt = 0L
+
     /** 글자를 소리 내어 읽는다. 앞의 말은 끊는다. */
     fun speak(text: String) {
         val say = clean(text)
@@ -64,7 +70,10 @@ class Speaker(private val ctx: Context, private val prefs: Prefs) {
         val token = ++generation
         val key = prefs.elevenKey
         if (key.isBlank()) {
-            note("ElevenLabs 키가 없어서 기기 기본 목소리로 읽을게")
+            if (!noKeyNoted) {
+                noKeyNoted = true
+                note("ElevenLabs 키가 없어서 기기 기본 목소리로 읽을게 (⚙ 에서 넣으면 블래키 목소리로 말해)")
+            }
             fallback(say)
             return
         }
@@ -242,7 +251,13 @@ class Speaker(private val ctx: Context, private val prefs: Prefs) {
     }
 
     private fun note(msg: String) {
-        main.post { onNote?.invoke(msg) }
+        main.post {
+            val now = SystemClock.uptimeMillis()
+            if (msg == lastNote && now - lastNoteAt < 120_000) return@post
+            lastNote = msg
+            lastNoteAt = now
+            onNote?.invoke(msg)
+        }
     }
 
     /** 읽기 좋게 다듬는다: 마크다운·이모지·과한 공백 제거, 너무 길면 자른다. */
