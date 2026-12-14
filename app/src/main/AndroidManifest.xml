@@ -12,13 +12,18 @@
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
     </queries>
-    <application android:label="손터치" android:theme="@android:style/Theme.DeviceDefault.DayNight">
+    <application
+        android:label="손터치"
+        android:theme="@style/Theme.HandTouch"
+        android:allowBackup="false">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <activity android:name=".SignInActivity" android:exported="false"/>
+        <activity android:name=".FaceActivity" android:exported="false"/>
         <service android:name=".CamService" android:foregroundServiceType="camera|microphone" android:exported="false"/>
         <service android:name=".TouchService" android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">

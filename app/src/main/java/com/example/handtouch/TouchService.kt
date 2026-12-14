@@ -4,70 +4,81 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
-import android.graphics.*
+import android.graphics.Color
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.PointF
+import android.graphics.Rect
+import android.os.Handler
 import android.util.Log
-import android.view.*
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.webkit.WebView
 
+/**
+ * 화면을 대신 만지는 접근성 서비스.
+ *  - 블래키 모양 커서 오버레이
+ *  - 탭·길게 누르기·스와이프·스크롤 (제스처가 안 되면 노드 클릭으로 한 번 더 시도)
+ *  - 자비스가 쓰는 화면 읽기 / 글자 입력 / 노드 찾기
+ */
 class TouchService : AccessibilityService() {
     companion object {
         private const val TAG = "TouchService"
         @Volatile var instance: TouchService? = null
     }
-    private val wm by lazy { getSystemService(Context.WINDOW_SERVICE) as WindowManager }
-    private var dots: View? = null
-    private var chara: WebView? = null
-    private val target = arrayOfNulls<PointF>(2)
-    private val shown = arrayOfNulls<PointF>(2)
-    private val down = BooleanArray(2)
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    private fun params() = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+    private val wm by lazy { getSystemService(Context.WINDOW_SERVICE) as WindowManager }
+    private var cursorView: CursorView? = null
+    private var chara: WebView? = null
+
+    private fun params() = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT).apply {
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT
+    ).apply {
         fitInsetsTypes = 0
         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
     }
 
     fun screen(): Rect = wm.maximumWindowMetrics.bounds
 
-    fun cursor(i: Int, p: PointF?, pinch: Boolean) {
-        target[i] = p; down[i] = pinch
-        if (p == null) shown[i] = null
-        val v = dots ?: object : View(this) {
-            override fun onDraw(c: Canvas) {
-                var moving = false
-                for (k in 0..1) {
-                    val t = target[k] ?: continue
-                    val s = shown[k] ?: PointF(t.x, t.y).also { shown[k] = it }
-                    s.x += (t.x - s.x) * 0.6f; s.y += (t.y - s.y) * 0.6f   // 화면 주사율로 부드럽게
-                    if (kotlin.math.abs(t.x - s.x) + kotlin.math.abs(t.y - s.y) > 1) moving = true
-                    paint.color = if (down[k]) Color.argb(230, 255, 70, 70) else Color.argb(200, 230, 240, 10)
-                    c.drawCircle(s.x, s.y, if (down[k]) 20f else 30f, paint)
-                }
-                if (moving) postInvalidateOnAnimation()
-            }
-        }.also { dots = it; try { wm.addView(it, params()) } catch (t: Throwable) { Log.w(TAG, "커서를 띄우지 못했습니다", t); dots = null; return } }
-        v.invalidate()
+    // ── 커서 ────────────────────────────────────────────────────────────────
+    fun cursor(i: Int, p: PointF?, pressed: Boolean) {
+        val v = cursorView ?: createCursor() ?: return
+        v.set(i, p, pressed)
+    }
+
+    private fun createCursor(): CursorView? {
+        val v = CursorView(this)
+        return try {
+            wm.addView(v, params())
+            cursorView = v
+            v
+        } catch (t: Throwable) {
+            Log.w(TAG, "커서를 띄우지 못했습니다", t)
+            null
+        }
     }
 
     fun hideDots() {
-        dots?.let { view -> runCatching { wm.removeView(view) }.onFailure { Log.w(TAG, "커서를 지우지 못했습니다", it) } }
-        dots = null; target.fill(null); shown.fill(null)
+        cursorView?.let { view -> runCatching { wm.removeView(view) }.onFailure { Log.w(TAG, "커서를 지우지 못했습니다", it) } }
+        cursorView = null
     }
 
+    // ── 캐릭터 오버레이 ─────────────────────────────────────────────────────
     fun showChar(mode: String) {
         hideChar()
         val wv = WebView(this).apply {
-            setBackgroundColor(Color.TRANSPARENT); settings.javaScriptEnabled = true
+            setBackgroundColor(Color.TRANSPARENT)
+            settings.javaScriptEnabled = true
             loadUrl("file:///android_asset/clock.html#$mode")
         }
         try {
             wm.addView(wv, params())
             chara = wv
         } catch (t: Throwable) {
-            // 오버레이를 못 올리면 캐릭터만 포기하고 손 조종은 계속한다.
             Log.w(TAG, "캐릭터를 띄우지 못했습니다", t)
             runCatching { wv.destroy() }
             chara = null
@@ -82,35 +93,143 @@ class TouchService : AccessibilityService() {
         chara = null
     }
 
+    /** 떠 있는 캐릭터 화면에 자바스크립트를 보낸다 (이름 표시 등). */
+    fun charJs(js: String) {
+        runCatching { chara?.evaluateJavascript(js, null) }
+    }
+
     fun capture() {
         hideDots()
-        android.os.Handler(mainLooper).postDelayed({ performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) }, 200)
+        Handler(mainLooper).postDelayed({ performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) }, 200)
     }
 
-    fun gesture(strokes: List<Pair<PointF, PointF>>, ms: Long) {
-        val b = GestureDescription.Builder()
-        for ((from, to) in strokes) {
-            val path = Path().apply {
-                moveTo(from.x.coerceAtLeast(1f), from.y.coerceAtLeast(1f))
-                if (from != to) lineTo(to.x.coerceAtLeast(1f), to.y.coerceAtLeast(1f))
-            }
-            b.addStroke(GestureDescription.StrokeDescription(path, 0, ms))
-        }
-        runCatching { dispatchGesture(b.build(), null, null) }
-            .onFailure { Log.w(TAG, "제스처를 보내지 못했습니다", it) }
-    }
-
-    fun scroll(up: Boolean) {
+    // ── 제스처 ──────────────────────────────────────────────────────────────
+    private fun clamp(p: PointF): PointF {
         val s = screen()
-        val a = PointF(s.width() / 2f, s.height() * 0.3f); val b = PointF(s.width() / 2f, s.height() * 0.7f)
-        gesture(listOf(if (up) a to b else b to a), 250)
+        return PointF(p.x.coerceIn(2f, s.width() - 2f), p.y.coerceIn(2f, s.height() - 2f))
     }
 
-    // ── 자비스가 화면을 읽고 입력하는 데 쓰는 기능 ──────────────────────────────
-    private fun nodes(): List<android.view.accessibility.AccessibilityNodeInfo> {
-        val out = ArrayList<android.view.accessibility.AccessibilityNodeInfo>()
-        fun walk(n: android.view.accessibility.AccessibilityNodeInfo?) {
-            if (n == null || out.size > 150) return
+    /** 여러 획을 한 번에. 좌표는 화면 안으로 잘라 넣는다. */
+    fun gesture(strokes: List<Pair<PointF, PointF>>, ms: Long) {
+        if (strokes.isEmpty()) return
+        val b = GestureDescription.Builder()
+        var any = false
+        for ((from, to) in strokes) {
+            val f = clamp(from)
+            val t = clamp(to)
+            if (!f.x.isFinite() || !f.y.isFinite() || !t.x.isFinite() || !t.y.isFinite()) continue
+            val path = Path().apply {
+                moveTo(f.x, f.y)
+                if (f.x != t.x || f.y != t.y) lineTo(t.x, t.y)
+            }
+            b.addStroke(GestureDescription.StrokeDescription(path, 0, ms.coerceIn(1L, 2000L)))
+            any = true
+        }
+        if (!any) return
+        if (!runCatching { dispatchGesture(b.build(), null, null) }.getOrDefault(false)) {
+            Log.w(TAG, "제스처를 보내지 못했습니다 (${strokes.size}획)")
+        }
+    }
+
+    /**
+     * 탭. dispatchGesture 가 거부·취소되면 그 자리의 버튼 노드를 찾아 ACTION_CLICK 으로 한 번 더 시도한다.
+     * (클릭이 가끔 안 먹히던 문제의 보완)
+     */
+    fun click(x: Float, y: Float) {
+        val p = clamp(PointF(x, y))
+        val path = Path().apply { moveTo(p.x, p.y) }
+        val sent = runCatching {
+            dispatchGesture(
+                GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(path, 0, 55)).build(),
+                object : GestureResultCallback() {
+                    override fun onCancelled(gestureDescription: GestureDescription) {
+                        Log.w(TAG, "탭이 취소되어 노드 클릭으로 다시 시도합니다")
+                        nodeClick(p.x, p.y)
+                    }
+                },
+                null
+            )
+        }.getOrDefault(false)
+        if (!sent) nodeClick(p.x, p.y)
+    }
+
+    fun longPress(x: Float, y: Float) {
+        val p = clamp(PointF(x, y))
+        val path = Path().apply { moveTo(p.x, p.y) }
+        runCatching {
+            dispatchGesture(
+                GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(path, 0, 650)).build(), null, null
+            )
+        }.onFailure { Log.w(TAG, "길게 누르기를 보내지 못했습니다", it) }
+    }
+
+    /** 그 좌표에 있는 가장 안쪽의 누를 수 있는 노드를 찾아 대신 눌러 준다. */
+    private fun nodeClick(x: Float, y: Float): Boolean {
+        val n = nodeAt(x, y) ?: return false
+        return runCatching { n.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+    }
+
+    fun nodeAt(x: Float, y: Float): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        var best: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            if (n.isVisibleToUser && r.contains(x.toInt(), y.toInt())) {
+                if (n.isClickable) best = n
+                for (k in 0 until n.childCount) walk(n.getChild(k))
+            }
+        }
+        walk(root)
+        return best
+    }
+
+    /**
+     * 방향 스크롤. 먼저 스크롤되는 화면(노드)에 직접 스크롤 명령을 보내고,
+     * 안 되면 손가락 밀기 제스처로 대신한다.
+     */
+    fun scrollDir(dir: String) {
+        val s = screen()
+        if (dir == "up" || dir == "down") {
+            val n = scrollable()
+            if (n != null) {
+                val action = if (dir == "up") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                if (runCatching { n.performAction(action) }.getOrDefault(false)) return
+            }
+            val from = PointF(s.width() / 2f, s.height() * if (dir == "up") 0.72f else 0.34f)
+            val to = PointF(s.width() / 2f, s.height() * if (dir == "up") 0.44f else 0.64f)
+            gesture(listOf(from to to), 220)
+        } else {
+            val from = PointF(s.width() * if (dir == "left") 0.82f else 0.22f, s.height() * 0.5f)
+            val to = PointF(s.width() * if (dir == "left") 0.24f else 0.80f, s.height() * 0.5f)
+            gesture(listOf(from to to), 220)
+        }
+    }
+
+    /** 예전 이름 유지용 */
+    fun scroll(up: Boolean) = scrollDir(if (up) "up" else "down")
+
+    private fun scrollable(): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        var found: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || found != null) return
+            if (n.isVisibleToUser && n.isScrollable) { found = n; return }
+            for (k in 0 until n.childCount) walk(n.getChild(k))
+        }
+        walk(root)
+        return found
+    }
+
+    // ── 자비스가 화면을 읽고 입력하는 데 쓰는 기능 ──────────────────────────
+    private fun nodes(): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || out.size > 160) return
             if (n.isVisibleToUser && !n.isPassword && (n.text != null || n.contentDescription != null || n.isEditable)) out.add(n)
             for (k in 0 until n.childCount) walk(n.getChild(k))
         }
@@ -118,28 +237,83 @@ class TouchService : AccessibilityService() {
         return out
     }
 
-    private fun label(n: android.view.accessibility.AccessibilityNodeInfo) =
-        (n.text ?: n.contentDescription ?: "입력칸").toString().take(60)
+    private fun label(n: AccessibilityNodeInfo) =
+        (n.text ?: n.contentDescription ?: "입력칸").toString().trim().replace("\n", " ").take(60)
 
-    /** 지금 화면의 글자와 좌표를 "글자 @x,y" 줄로 돌려준다. */
-    fun readScreen() = nodes().joinToString("\n") { val r = Rect(); it.getBoundsInScreen(r); "${label(it)} @${r.centerX()},${r.centerY()}" }
+    /** 지금 화면의 글자·역할·좌표를 "글자 [버튼] @x,y" 줄로 돌려준다. */
+    fun readScreen(): String {
+        val s = screen()
+        val sb = StringBuilder("화면 ${s.width()}x${s.height()}\n")
+        nodes().take(120).forEach { n ->
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            sb.append(label(n))
+            when {
+                n.isEditable -> sb.append(" [입력칸]")
+                n.isClickable -> sb.append(" [버튼]")
+                n.isScrollable -> sb.append(" [스크롤]")
+            }
+            sb.append(" @").append(r.centerX()).append(',').append(r.centerY()).append('\n')
+        }
+        return sb.toString().trim()
+    }
 
     // 결제·삭제·전송 같은 버튼은 AI가 누르지 못하게 막는다
-    fun risky(x: Float, y: Float) = nodes().any {
-        val r = Rect(); it.getBoundsInScreen(r)
-        r.contains(x.toInt(), y.toInt()) && Regex("결제|구매|송금|이체|삭제|초기화|전송|보내기|Pay|Buy|Delete|Send").containsMatchIn(label(it))
+    fun risky(x: Float, y: Float): Boolean = nodes().any {
+        val r = Rect()
+        it.getBoundsInScreen(r)
+        r.contains(x.toInt(), y.toInt()) &&
+            Regex("결제|구매|송금|이체|삭제|초기화|전송|보내기|구독|해지|Pay|Buy|Delete|Send").containsMatchIn(label(it))
+    }
+
+    fun isRiskyText(text: String) =
+        Regex("결제|구매|송금|이체|삭제|초기화|전송|보내기|구독|해지|Pay|Buy|Delete|Send").containsMatchIn(text)
+
+    /** 글자로 버튼을 찾아 누른다. 위험한 버튼은 누르지 않는다. */
+    fun tapText(text: String): String {
+        val want = text.trim()
+        if (want.isEmpty()) return "무엇을 누를지 알려 줘"
+        val hit = nodes().firstOrNull { label(it).contains(want, true) } ?: return "'$want' 를 화면에서 못 찾음"
+        if (isRiskyText(label(hit))) return "'$want' 는 위험한 버튼이라 사용자가 직접 눌러야 함"
+        val r = Rect()
+        hit.getBoundsInScreen(r)
+        if (hit.isClickable && runCatching { hit.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false))
+            return "$want 누름"
+        click(r.exactCenterX(), r.exactCenterY())
+        return "$want 누름"
     }
 
     /** 지금 초점이 있는 입력칸에 글자를 넣는다. 비밀번호칸은 거부한다. */
     fun type(text: String): Boolean {
-        val n = rootInActiveWindow?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        val n = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
         if (n.isPassword) return false
-        val b = android.os.Bundle().apply { putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
-        return n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+        val b = android.os.Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return runCatching { n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b) }.getOrDefault(false)
     }
 
+    /** 입력 후 엔터(검색·전송 대신 키보드의 엔터) */
+    fun enter(): Boolean {
+        val n = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        return runCatching { n.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER) }.getOrDefault(false)
+    }
+
+    /** 접근성 서비스 자체를 끄는 화면(설정)을 연다 */
+    fun openAccessibilitySettings(): Boolean = runCatching {
+        startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    }.getOrDefault(false)
+
     override fun onServiceConnected() { instance = this }
-    override fun onUnbind(i: Intent?): Boolean { hideDots(); hideChar(); instance = null; return false }
+
+    override fun onUnbind(i: Intent?): Boolean {
+        hideDots(); hideChar(); instance = null
+        return false
+    }
+
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
+
     override fun onInterrupt() {}
 }

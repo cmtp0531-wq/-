@@ -13,8 +13,8 @@ android {
         applicationId = "com.example.handtouch"
         minSdk = 30
         targetSdk = 35
-        versionCode = 6
-        versionName = "6.0"
+        versionCode = 7
+        versionName = "7.0"
     }
 
     compileOptions {
@@ -32,17 +32,19 @@ kotlin {
 }
 
 // 손 제스처·얼굴 인식 모델은 용량이 커서 저장소에 넣지 않고 빌드할 때 받아 온다.
-// v5 도 GestureRecognizer(gesture_recognizer.task)와 FaceDetector(blaze_face_short_range.tflite)를 쓴다.
+// v7 은 손 제스처(gesture_recognizer.task) + 얼굴 위치(blaze_face_short_range.tflite) +
+// 얼굴 특징(face_landmarker.task) 세 가지를 쓴다.
 val mediapipeBase = "https://storage.googleapis.com/mediapipe-models/"
 val modelPaths = listOf(
     "gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
-    "face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite"
+    "face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+    "face_landmarker/face_landmarker/float16/1/face_landmarker.task"
 )
 val assetsDir = layout.projectDirectory.dir("src/main/assets")
 
 val downloadHandLandmarkerModel = tasks.register("downloadHandLandmarkerModel") {
     group = "build"
-    description = "MediaPipe 손 제스처·얼굴 인식 모델을 src/main/assets 로 내려받는다."
+    description = "MediaPipe 손 제스처·얼굴 모델을 src/main/assets 로 내려받는다."
     outputs.files(modelPaths.map { assetsDir.file(it.substringAfterLast('/')) })
 
     doLast {
@@ -67,9 +69,11 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")   // 자비스(제미나이 라이브) 웹소켓
+    implementation("com.google.android.gms:play-services-auth:21.2.0")   // 구글 로그인
     val cameraX = "1.4.2"
     implementation("androidx.camera:camera-camera2:$cameraX")
     implementation("androidx.camera:camera-lifecycle:$cameraX")
+    implementation("androidx.camera:camera-view:$cameraX")   // 얼굴 등록 미리보기
     implementation("androidx.lifecycle:lifecycle-service:2.9.0")
     implementation("com.google.mediapipe:tasks-vision:0.10.26")
 }
