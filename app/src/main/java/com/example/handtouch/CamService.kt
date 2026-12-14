@@ -49,6 +49,9 @@ class CamService : LifecycleService() {
     companion object {
         private const val TAG = "CamService"
 
+        /** 로그에 찍히는 빌드 표식. 어느 빌드가 폰에 올라갔는지 확인할 때 쓴다. */
+        const val BUILD_TAG = "v7-15fc0b9-dexcheck"
+
         /** 커서 감도(배율). 앱 설정의 슬라이더가 이 값을 바꾼다. */
         @Volatile var sensitivity = Prefs.DEFAULT_SENSITIVITY
     }
@@ -111,6 +114,7 @@ class CamService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
+        Log.i(TAG, "손터치 $BUILD_TAG 시작")
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel("c", "손터치", NotificationManager.IMPORTANCE_LOW))
         val n = Notification.Builder(this, "c").setContentTitle("손 조종 켜짐 (앱에서 정지)")
