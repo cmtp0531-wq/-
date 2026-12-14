@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION")   // GoogleSignIn(play-services-auth)은 최신 Credential Manager 이전 방식이라 경고가 난다
+
 package com.example.handtouch
 
 import android.app.Activity
