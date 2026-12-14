@@ -50,7 +50,7 @@ class CamService : LifecycleService() {
         private const val TAG = "CamService"
 
         /** 로그에 찍히는 빌드 표식. 어느 빌드가 폰에 올라갔는지 확인할 때 쓴다. */
-        const val BUILD_TAG = "v7-15fc0b9-dexcheck"
+        const val BUILD_TAG = "v7"
 
         /** 커서 감도(배율). 앱 설정의 슬라이더가 이 값을 바꾼다. */
         @Volatile var sensitivity = Prefs.DEFAULT_SENSITIVITY
