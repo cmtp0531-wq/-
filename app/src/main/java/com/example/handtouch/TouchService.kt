@@ -4,13 +4,16 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.graphics.Rect
 import android.os.Handler
 import android.util.Log
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -18,7 +21,7 @@ import android.webkit.WebView
 
 /**
  * 화면을 대신 만지는 접근성 서비스.
- *  - 블래키 모양 커서 오버레이
+ *  - 기본 원형 도트 커서 오버레이 (평소 노란 원, 누를 때 빨간 원)
  *  - 탭·길게 누르기·스와이프·스크롤 (제스처가 안 되면 노드 클릭으로 한 번 더 시도)
  *  - 자비스가 쓰는 화면 읽기 / 글자 입력 / 노드 찾기
  */
@@ -29,7 +32,6 @@ class TouchService : AccessibilityService() {
     }
 
     private val wm by lazy { getSystemService(Context.WINDOW_SERVICE) as WindowManager }
-    private var cursorView: CursorView? = null
     private var chara: WebView? = null
 
     private fun params() = WindowManager.LayoutParams(
@@ -44,17 +46,50 @@ class TouchService : AccessibilityService() {
 
     fun screen(): Rect = wm.maximumWindowMetrics.bounds
 
-    // ── 커서 ────────────────────────────────────────────────────────────────
+    // ── 커서 (기본 원형 도트) ────────────────────────────────────────────────
+    // v7 의 블래키 얼굴 비트맵 커서를 걷어내고, 화면을 가리지 않는 원래 도트로 돌린다.
+    private var dots: View? = null
+    private val dotTarget = arrayOfNulls<PointF>(2)
+    private val dotShown = arrayOfNulls<PointF>(2)
+    private val dotDown = BooleanArray(2)
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
     fun cursor(i: Int, p: PointF?, pressed: Boolean) {
-        val v = cursorView ?: createCursor() ?: return
-        v.set(i, p, pressed)
+        if (i !in 0..1) return
+        dotTarget[i] = p
+        dotDown[i] = p != null && pressed
+        if (p == null) {
+            dotShown[i] = null
+            dotDown[i] = false
+        } else if (dotShown[i] == null) {
+            dotShown[i] = PointF(p.x, p.y)
+        }
+        val v = dots ?: createDots() ?: return
+        v.invalidate()
     }
 
-    private fun createCursor(): CursorView? {
-        val v = CursorView(this)
+    /** 원형 도트만 그리는 투명 오버레이. 손가락 두 개까지 따로 그린다. */
+    private fun createDots(): View? {
+        val v = object : View(this) {
+            override fun onDraw(c: Canvas) {
+                var moving = false
+                for (k in 0..1) {
+                    val t = dotTarget[k] ?: continue
+                    val s = dotShown[k] ?: PointF(t.x, t.y).also { dotShown[k] = it }
+                    // 화면 주사율에 맞춰 부드럽게 따라간다
+                    s.x += (t.x - s.x) * 0.6f
+                    s.y += (t.y - s.y) * 0.6f
+                    if (kotlin.math.abs(t.x - s.x) + kotlin.math.abs(t.y - s.y) > 0.5f) moving = true
+                    val down = dotDown[k]
+                    dotPaint.color = if (down) Color.argb(230, 255, 70, 70) else Color.argb(200, 230, 240, 10)
+                    c.drawCircle(s.x, s.y, if (down) 20f else 30f, dotPaint)
+                }
+                if (moving) postInvalidateOnAnimation()
+            }
+        }
         return try {
             wm.addView(v, params())
-            cursorView = v
+            dots = v
             v
         } catch (t: Throwable) {
             Log.w(TAG, "커서를 띄우지 못했습니다", t)
@@ -63,8 +98,11 @@ class TouchService : AccessibilityService() {
     }
 
     fun hideDots() {
-        cursorView?.let { view -> runCatching { wm.removeView(view) }.onFailure { Log.w(TAG, "커서를 지우지 못했습니다", it) } }
-        cursorView = null
+        dots?.let { view -> runCatching { wm.removeView(view) }.onFailure { Log.w(TAG, "커서를 지우지 못했습니다", it) } }
+        dots = null
+        dotTarget.fill(null)
+        dotShown.fill(null)
+        dotDown.fill(false)
     }
 
     // ── 캐릭터 오버레이 ─────────────────────────────────────────────────────
@@ -132,14 +170,19 @@ class TouchService : AccessibilityService() {
     }
 
     /**
-     * 탭. dispatchGesture 가 거부·취소되면 그 자리의 버튼 노드를 찾아 ACTION_CLICK 으로 한 번 더 시도한다.
-     * (클릭이 가끔 안 먹히던 문제의 보완)
+     * 탭. 0 길이 패스는 안드로이드가 클릭으로 받아 주지 않으므로 반드시 아주 짧은 선을 하나 넣는다.
+     * (예전에는 moveTo 만 넣어서 탭이 통째로 씹혔다 — 까딱 클릭이 안 되던 원인)
+     * dispatchGesture 가 거부·취소되면 그 자리의 버튼 노드를 찾아 ACTION_CLICK 으로 한 번 더 시도한다.
      */
     fun click(x: Float, y: Float) {
         val p = clamp(PointF(x, y))
-        val path = Path().apply { moveTo(p.x, p.y) }
-        val sent = runCatching {
-            dispatchGesture(
+        val path = Path().apply {
+            moveTo(p.x, p.y)
+            lineTo(p.x + 0.5f, p.y + 0.5f)
+        }
+        var sent = false
+        try {
+            sent = dispatchGesture(
                 GestureDescription.Builder()
                     .addStroke(GestureDescription.StrokeDescription(path, 0, 55)).build(),
                 object : GestureResultCallback() {
@@ -150,19 +193,32 @@ class TouchService : AccessibilityService() {
                 },
                 null
             )
-        }.getOrDefault(false)
+        } catch (t: Throwable) {
+            Log.w(TAG, "탭을 보내지 못했습니다", t)
+        }
         if (!sent) nodeClick(p.x, p.y)
     }
 
     fun longPress(x: Float, y: Float) {
         val p = clamp(PointF(x, y))
-        val path = Path().apply { moveTo(p.x, p.y) }
-        runCatching {
+        val path = Path().apply {
+            moveTo(p.x, p.y)
+            lineTo(p.x + 0.5f, p.y + 0.5f)
+        }
+        val sent = runCatching {
             dispatchGesture(
                 GestureDescription.Builder()
-                    .addStroke(GestureDescription.StrokeDescription(path, 0, 650)).build(), null, null
+                    .addStroke(GestureDescription.StrokeDescription(path, 0, 650)).build(),
+                object : GestureResultCallback() {
+                    override fun onCancelled(gestureDescription: GestureDescription) {
+                        Log.w(TAG, "길게 누르기가 취소되어 노드 클릭으로 다시 시도합니다")
+                        nodeClick(p.x, p.y)
+                    }
+                },
+                null
             )
-        }.onFailure { Log.w(TAG, "길게 누르기를 보내지 못했습니다", it) }
+        }.onFailure { Log.w(TAG, "길게 누르기를 보내지 못했습니다", it) }.isSuccess
+        if (!sent) nodeClick(p.x, p.y)
     }
 
     /** 그 좌표에 있는 가장 안쪽의 누를 수 있는 노드를 찾아 대신 눌러 준다. */

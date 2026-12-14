@@ -13,8 +13,8 @@ android {
         applicationId = "com.example.handtouch"
         minSdk = 30
         targetSdk = 35
-        versionCode = 7
-        versionName = "7.0"
+        versionCode = 8
+        versionName = "8.0"
     }
 
     compileOptions {
