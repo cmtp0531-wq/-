@@ -13,8 +13,8 @@ android {
         applicationId = "com.example.handtouch"
         minSdk = 30
         targetSdk = 35
-        versionCode = 5
-        versionName = "5.0"
+        versionCode = 6
+        versionName = "6.0"
     }
 
     compileOptions {
@@ -66,6 +66,7 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }
     .configureEach { dependsOn(downloadHandLandmarkerModel) }
 
 dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")   // 자비스(제미나이 라이브) 웹소켓
     val cameraX = "1.4.2"
     implementation("androidx.camera:camera-camera2:$cameraX")
     implementation("androidx.camera:camera-lifecycle:$cameraX")

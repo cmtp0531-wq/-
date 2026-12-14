@@ -2,7 +2,9 @@ package com.example.handtouch
 
 import android.accessibilityservice.AccessibilityService
 import android.app.*
+import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.speech.tts.TextToSpeech
 import android.graphics.*
 import android.hardware.display.DisplayManager
 import android.os.*
@@ -64,7 +66,15 @@ class CamService : LifecycleService() {
             .createNotificationChannel(NotificationChannel("c", "손터치", NotificationManager.IMPORTANCE_LOW))
         val n = Notification.Builder(this, "c").setContentTitle("손 조종 켜짐 (앱에서 정지)")
             .setSmallIcon(android.R.drawable.ic_menu_camera).build()
-        startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+        // 자비스가 마이크를 같이 쓰므로 마이크 타입으로 띄운다.
+        // 마이크 권한이 없거나 기기가 거부하면 마이크 없이(손 조종만) 띄워서 서비스가 죽지 않게 한다.
+        try {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        } catch (t: Throwable) {
+            Log.w(TAG, "마이크를 포함해 알림을 띄우지 못해 손 조종만 켭니다", t)
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+        }
+        tts = TextToSpeech(this) { status -> if (status == TextToSpeech.SUCCESS) runCatching { tts?.language = java.util.Locale.KOREAN } }
 
         exec.execute {   // GPU는 사용하는 스레드에서 만들어야 함
             recognizer = runCatching { makeRecognizer(Delegate.GPU) }
@@ -106,6 +116,29 @@ class CamService : LifecycleService() {
             }
             future.get().bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
         }, mainExecutor)
+    }
+
+    private var tts: TextToSpeech? = null
+    private var jarvis: Jarvis? = null
+
+    private fun speak(text: String) {
+        val t = tts ?: return
+        runCatching { t.language = java.util.Locale.KOREAN; t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis") }
+            .onFailure { Log.w(TAG, "말하지 못했습니다", it) }
+    }
+
+    /** "자비스" 버튼/제스처로 켜고 끈다. */
+    private fun toggleJarvis() {
+        val cur = jarvis
+        if (cur != null) { cur.stop(); jarvis = null; speak("자비스 꺼짐"); return }
+        val j = Jarvis(this, { emit(it) }, { msg -> main.post { jarvis = null; speak(msg) } })
+        if (j.start()) { jarvis = j; speak("자비스 켜짐") }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        if (intent?.action == "jarvis") toggleJarvis()
+        return START_NOT_STICKY
     }
 
     private fun emit(mode: String) {
@@ -175,17 +208,27 @@ class CamService : LifecycleService() {
         val wrist = PointF(p[0].x(), p[0].y())
         val still = hand.wrist?.let { hypot(it.x - wrist.x, it.y - wrist.y) < 0.04f } ?: false
         hand.wrist = wrist
-        val index = ext(8); val middle = ext(12); val others = ext(16) || ext(20)
-        val two = index && middle && !(ext(16) && ext(20))   // 약지가 살짝 펴져도 인정
+        val size = d(0, 9).coerceAtLeast(0.01f)
+        val index = ext(8); val middle = ext(12); val ring = ext(16); val pinky = ext(20)
+        val two = index && middle && !(ring && pinky)   // 약지가 살짝 펴져도 조작 자세로 인정
         if (two) hand.twoAt = now
+        // 손끝이 손목에서 얼마나 멀리 있는지로 주먹(쥐기)을 판정
+        val reach = (d(0, 8) + d(0, 12) + d(0, 16) + d(0, 20)) / 4 / size
+        val grabbing = reach < if (hand.pose == "grab") 1.45f else 1.15f
+        val mouse = hand.pose == "move" && now - hand.twoAt < 900
         val dx = (p[8].x() - p[5].x()) * w
         val dy = (p[8].y() - p[5].y()) * h
 
         val pose = when {
-            two || (hand.pose == "move" && now - hand.twoAt < 250) -> "move"
-            index && !middle && !others && abs(dy) > abs(dx) * 1.2f -> if (dy < 0) "up" else "down"
-            !index && middle && !others -> "middle"
-            model == "Open_Palm" || model == "Thumb_Up" || model == "Closed_Fist" -> model
+            model == "Thumb_Up" -> model
+            index && pinky && !middle && !ring && minOf(d(4, 12), d(4, 16)) < 0.6f * size -> "hello"   // 엄지+새끼(전화 모양)
+            two || (mouse && middle) -> "move"
+            grabbing -> "grab"
+            index && !middle && !ring && !pinky && abs(dy) > abs(dx) * 1.2f -> if (dy < 0) "up" else "down"
+            !index && middle && !ring && !pinky -> "middle"
+            pinky && !index && !middle && !ring -> "back"
+            index && middle && ring && !pinky -> "jarvis"
+            model == "Open_Palm" -> model
             else -> ""
         }
         if (pose != hand.pose || (pose == "Open_Palm" && !still && !hand.fired)) { hand.pose = pose; hand.since = now; hand.fired = false }
@@ -193,34 +236,34 @@ class CamService : LifecycleService() {
         val s = touch.screen()
         val c = hand.cur ?: PointF(s.width() * (0.5f + 0.15f * i), s.height() * 0.5f).also { hand.cur = it }
 
-        if (pose != "move") {
+        if (pose != "move" && pose != "grab") {
             hand.raw = null; hand.start = null
             touch.cursor(i, c, false)
             if (pose == "up" || pose == "down") {   // 검지로 가리키는 동안 계속 스크롤
                 if (now - hand.since > 400 && now - hand.scrollAt > 650) {
                     hand.scrollAt = now
-                    val top = PointF(s.width() / 2f, s.height() * 0.3f)
-                    val bottom = PointF(s.width() / 2f, s.height() * 0.7f)
-                    touch.gesture(listOf(if (pose == "up") top to bottom else bottom to top), 250)
+                    touch.scroll(pose == "up")
                 }
                 return
             }
-            val need = when (pose) { "middle" -> 250; "Thumb_Up" -> 400; else -> 600 }
+            val need = when (pose) { "middle" -> 250; "Thumb_Up", "back" -> 400; "jarvis" -> 900; else -> 600 }
             if (pose != "" && !hand.fired && now - hand.since > need && now - actionAt > 2500) {
                 hand.fired = true; actionAt = now
                 when (pose) {
                     "middle" -> emit("sulk")
                     "Thumb_Up" -> emit("study")
                     "Open_Palm" -> touch.capture()
-                    else -> touch.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                    "hello" -> speak("안녕하세요 추서율님")
+                    "jarvis" -> toggleJarvis()
+                    "back" -> touch.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                 }
             }
             return
         }
 
-        // 터치패드 방식 + 손떨림 방지. 두 손끝의 가운데는 붙였다 벌려도 거의 안 움직임
-        val mx = (p[8].x() + p[12].x()) / 2
-        val my = (p[8].y() + p[12].y()) / 2
+        // 터치패드 방식 + 손떨림 방지. 손가락 뿌리(관절 5·9)는 까딱해도 거의 안 움직임
+        val mx = (p[5].x() + p[9].x()) / 2
+        val my = (p[5].y() + p[9].y()) / 2
         var moveX = 0f
         var moveY = 0f
         val old = hand.raw
@@ -232,7 +275,7 @@ class CamService : LifecycleService() {
             val a = 1f / (1f + 1f / (6.283f * cutoff * dt))
             val nx = old.x + (mx - old.x) * a
             val ny = old.y + (my - old.y) * a
-            val gain = sensitivity * (2.5f + 10f * hand.speed).coerceAtMost(7f)
+            val gain = sensitivity * (4f + 14f * hand.speed).coerceAtMost(10f)
             moveX = (nx - old.x) * s.width() * gain
             moveY = (ny - old.y) * s.height() * gain
             old.set(nx, ny)
@@ -248,12 +291,19 @@ class CamService : LifecycleService() {
         }
         c.set((c.x + moveX).coerceIn(1f, s.width() - 1f), (c.y + moveY).coerceIn(1f, s.height() - 1f))
 
-        // 검지+중지 붙이기 = 누르기, 벌리기 = 떼기
-        val gap = d(8, 12) / d(0, 9).coerceAtLeast(0.01f)
+        // 검지 까딱(마우스 왼쪽 버튼) 또는 주먹 쥐기 = 누르기, 검지 펴기 = 떼기
+        fun straight(tip: Int): Float {
+            val a = tip - 3; val b = tip - 2
+            return ((q[b].x() - q[a].x()) * (q[tip].x() - q[b].x()) + (q[b].y() - q[a].y()) * (q[tip].y() - q[b].y()) +
+                (q[b].z() - q[a].z()) * (q[tip].z() - q[b].z())) / (d(a, b) * d(b, tip)).coerceAtLeast(1e-6f)
+        }
+        val bend = straight(8)
+        val press = pose == "grab" || (bend < 0.7f && straight(12) > 0.7f)
+        val release = pose == "move" && bend > 0.85f
         val from = hand.start
-        if (from == null && gap < 0.32f && now - hand.since > 150) {
+        if (from == null && press) {
             hand.start = PointF(c.x, c.y); hand.startAt = now; hand.dragging = false; hand.moved.set(0f, 0f)
-        } else if (from != null && two && gap > 0.45f) {
+        } else if (from != null && release) {
             hand.start = null
             val held = now - hand.startAt
             val stroke = from to (if (hand.dragging) PointF(c.x, c.y) else from)
@@ -271,6 +321,8 @@ class CamService : LifecycleService() {
 
     override fun onDestroy() {
         alive = false
+        jarvis?.stop(); jarvis = null
+        runCatching { tts?.shutdown() }
         TouchService.instance?.run { hideDots(); hideChar() }
         exec.execute { recognizer?.close(); faces?.close(); recognizer = null; faces = null }
         exec.shutdown()
