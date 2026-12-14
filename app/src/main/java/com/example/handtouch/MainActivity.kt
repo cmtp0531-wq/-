@@ -100,9 +100,17 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(8), dp(10), dp(4))
         }
         statusDot = View(this).apply { background = oval(Color.rgb(110, 110, 110)) }
-        bar.addView(statusDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(8) })
         statusText = Ui.text(this, "", 11.5f, Ui.SUB)
-        bar.addView(statusText, LinearLayout.LayoutParams(0, -2, 1f))
+        // 왼쪽(상태 점 + 글자)을 누르면 손 조종을 켜고 끈다.
+        val left = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+            setOnClickListener { toggleTracking() }
+        }
+        left.addView(statusDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(8) })
+        left.addView(statusText, LinearLayout.LayoutParams(-2, -2))
+        bar.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
         bar.addView(chip("제어") { toggleControls() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
         bar.addView(chip("⚙") { settings() }, LinearLayout.LayoutParams(-2, -2))
         col.addView(bar, LinearLayout.LayoutParams(-1, -2))
@@ -175,9 +183,9 @@ class MainActivity : Activity() {
         val acc = TouchService.instance != null
         val cam = CamService.running
         statusText.text = when {
-            cam -> "손 조종 중"
-            acc -> "대기"
-            else -> "접근성 꺼짐"
+            cam -> "손 조종 중 · 눌러 정지"
+            acc -> "대기 · 눌러 시작"
+            else -> "접근성 꺼짐 · 눌러 시작"
         }
         (statusDot.background as? GradientDrawable)?.setColor(
             when {
@@ -400,6 +408,10 @@ class MainActivity : Activity() {
         // 서비스가 꺼질 때까지 조금 기다렸다가 상태 점을 갱신한다.
         statusText.postDelayed({ refreshStatus() }, 600)
     }
+
+    /** 상단 상태 점을 눌렀을 때: 켜져 있으면 끄고, 꺼져 있으면 켠다. */
+    private fun toggleTracking() {
+        if (CamService.running) stopTracking() else startTracking()
 
     /** 자비스(라이브 음성 비서)는 카메라 서비스 안에서 같이 돈다. */
     private fun startJarvis() {
