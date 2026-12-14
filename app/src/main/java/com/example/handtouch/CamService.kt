@@ -411,7 +411,7 @@ class CamService : LifecycleService() {
                     "jarvis" -> 700
                     else -> 600
                 }
-                if (pose.isNotEmpty() && !hand.fired && now - hand.since > need) {
+                if (pose.isNotEmpty() && !hand.fired && !(hand.bent && pose == "fist") && now - hand.since > need) {
                     val back = pose == "fist" || pose == "pinky"
                     val ok = if (back) now - backAt > 850 else now - actionAt > 380
                     if (ok) {

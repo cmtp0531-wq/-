@@ -38,6 +38,10 @@ class Jarvis(
 
     private val main = Handler(Looper.getMainLooper())
     private var ws: WebSocket? = null
+
+    /** 설정에서 "models/" 없이 적어도 되게 맞춰 준다. */
+    private val modelName: String
+        get() = if (model.startsWith("models/")) model else "models/$model"
     @Volatile private var on = true
     @Volatile private var stopped = false
     @Volatile private var playUntil = 0L
@@ -96,7 +100,7 @@ class Jarvis(
             tool("media", "action 은 play_pause, next, previous", "action"),
             tool("flashlight", "state 는 on 또는 off", "state"),
             tool("character", "캐릭터 동작: study, sulk, scared", "mode")))
-        val setup = JSONObject().put("model", model)
+        val setup = JSONObject().put("model", modelName)
             .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO")))
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text",
                 "너는 추서율님의 태블릿 비서 자비스다. 한국어로 짧게 말한다. " +
