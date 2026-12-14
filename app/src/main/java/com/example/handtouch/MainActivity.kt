@@ -412,6 +412,7 @@ class MainActivity : Activity() {
     /** 상단 상태 점을 눌렀을 때: 켜져 있으면 끄고, 꺼져 있으면 켠다. */
     private fun toggleTracking() {
         if (CamService.running) stopTracking() else startTracking()
+    }
 
     /** 자비스(라이브 음성 비서)는 카메라 서비스 안에서 같이 돈다. */
     private fun startJarvis() {
