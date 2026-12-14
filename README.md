@@ -7,7 +7,26 @@ MediaPipe Gesture Recognizer 로 손 21개 관절(3D)과 손 모양을 읽어 �
 - 언어/도구: Kotlin, CameraX, MediaPipe Tasks (gesture_recognizer + blaze_face + face_landmarker)
 - SDK: compileSdk 36 / minSdk 30 (Android 11) / targetSdk 35
 - 빌드: Gradle 8.14.3 + AGP 8.13.0 + JDK 17
-- 버전: `versionCode 8` / `versionName "8.0"`
+- 버전: `versionCode 9` / `versionName "9.0"`
+
+## v9 에서 달라진 점
+
+1. **첫 화면을 세 칸으로 정리** — 위는 얇은 한 줄(상태 점 · `제어` · `⚙`), 가운데는 **블래키(clock.html) 크게**,
+   아래는 **실시간 채팅창**입니다. 접근성·손 조종·정지·자비스·커서 감도는 `제어` 를 눌렀을 때만 내려오는 패널 안으로
+   접어서 평소 시야를 가리지 않습니다. 불필요한 토스트도 걷어내고 안내는 채팅창에 한 줄로만 남깁니다.
+2. **채팅 + 태블릿 제어** — 입력칸이나 마이크(음성 인식)로 말을 걸면 저장된 Gemini 키로 `generateContent`
+   (기본 `gemini-2.5-flash`, live 모델 이름을 넣어도 채팅용 모델로 자동 보정)를 부릅니다. 접근성이 켜져 있으면
+   `read_screen`·`tap`·`tap_text`·`scroll`·`press`·`open_app`·`type_text`·`set_timer`·`set_alarm`·`volume`·`media`·
+   `flashlight`·`character` 를 **함수 호출**로 실제 실행합니다(`risky()` 안전장치는 그대로 — 결제·삭제·전송은 사용자 몫).
+3. **블래키가 소리 내어 말한다 (ElevenLabs)** — `ElevenLabsTts.kt` 가 `POST /v1/text-to-speech/{voiceId}`
+   (`eleven_flash_v2_5`, mp3)를 받아 재생하고, 재생 시작/끝에 `clock.html` 의 `talking(true/false)` 를 불러
+   **입 모양이 자연스럽게 움직입니다**. 답의 분위기에 따라 표정도 바뀝니다(`happy`/`sulk`/`scared`).
+   키가 비어 있거나 네트워크·API 오류가 나면 크래시 없이 **기기 기본 한국어 TTS** 로 이어서 읽고, 채팅창에 한 줄 안내를 남깁니다.
+   키와 Voice ID(기본 `pNInz6obpgDQGcFmaJgB`)는 `⚙` 설정에서 넣고 `목소리 미리 듣기` 로 확인합니다.
+4. **손 조종 화면 방해 줄이기** — 도트 커서를 평소 20px / 누를 때 14px 로 줄이고, 손이 화면에서 빠지면 바로 사라집니다.
+   다른 앱을 쓰는 동안에는 캐릭터 오버레이 창을 겹쳐 띄우지 않습니다.
+5. **v8 그대로 보존** — 원형 도트 커서, 카메라/얼굴 스레드 분리, 검지 까딱 클릭(0.5px 선분 패스 + 노드 fallback +
+   주먹 오인식 차단), 검지+중지 스크롤, 주먹 뒤로가기, 가입/구글 로그인/얼굴 4명 관리.
 
 ## v8 에서 달라진 점
 
@@ -133,7 +152,12 @@ APK 를 아티팩트(`HandTouch-debug-apk`)로 올립니다.
 app/src/main/
 ├── AndroidManifest.xml
 ├── java/com/example/handtouch/
-│   ├── MainActivity.kt     # 검은 메인 화면 + 설정창(제미나이 키·얼굴 관리·로그아웃)
+│   ├── MainActivity.kt     # v9 첫 화면(상태 바·블래키·채팅) + 접이식 제어 패널 + 설정창
+│   ├── ChatPanel.kt        # 채팅창(대화 목록·입력·마이크)
+│   ├── ChatEngine.kt       # 제미나이 generateContent 대화 + 함수 호출로 태블릿 제어
+│   ├── ElevenLabsTts.kt    # 블래키 목소리(ElevenLabs mp3 → 기기 한국어 TTS fallback)
+│   ├── MicInput.kt         # 채팅창 마이크(안드로이드 음성 인식, 한국어)
+│   ├── Tools.kt            # 자비스·채팅이 함께 쓰는 태블릿 제어 도구 목록/실행
 │   ├── SignInActivity.kt   # 첫 실행 가입/로그인 (구글 + 이름 fallback)
 │   ├── FaceActivity.kt     # 얼굴 등록·삭제 (카메라 미리보기, 최대 4명)
 │   ├── FaceId.kt           # FaceLandmarker 로 얼굴 특징 숫자 만들기 + 비교

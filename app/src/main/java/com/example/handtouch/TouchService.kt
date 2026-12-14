@@ -82,7 +82,8 @@ class TouchService : AccessibilityService() {
                     if (kotlin.math.abs(t.x - s.x) + kotlin.math.abs(t.y - s.y) > 0.5f) moving = true
                     val down = dotDown[k]
                     dotPaint.color = if (down) Color.argb(230, 255, 70, 70) else Color.argb(200, 230, 240, 10)
-                    c.drawCircle(s.x, s.y, if (down) 20f else 30f, dotPaint)
+                    // v9: 화면을 가리지 않게 조금 더 단정하게 (평소 20px, 누를 때 14px)
+                    c.drawCircle(s.x, s.y, if (down) 14f else 20f, dotPaint)
                 }
                 if (moving) postInvalidateOnAnimation()
             }
@@ -106,6 +107,8 @@ class TouchService : AccessibilityService() {
     }
 
     // ── 캐릭터 오버레이 ─────────────────────────────────────────────────────
+    // v9: 다른 앱 위에 떠 있는 캐릭터 창은 보통 띄우지 않는다(화면을 가리지 않게).
+    // 지금은 앱 화면(MainActivity)의 clock.html 이 캐릭터를 맡고, 이 함수는 예비로 남겨 둔다.
     fun showChar(mode: String) {
         hideChar()
         val wv = WebView(this).apply {

@@ -11,12 +11,14 @@
     <queries>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+        <!-- v9: 채팅창 마이크(음성 인식) -->
+        <intent><action android:name="android.speech.RecognitionService"/></intent>
     </queries>
     <application
         android:label="손터치"
         android:theme="@style/Theme.HandTouch"
         android:allowBackup="false">
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

@@ -56,7 +56,10 @@ class CamService : LifecycleService() {
         private const val TAG = "CamService"
 
         /** 로그에 찍히는 빌드 표식. 어느 빌드가 폰에 올라갔는지 확인할 때 쓴다. */
-        const val BUILD_TAG = "v8"
+        const val BUILD_TAG = "v9"
+
+        /** 손 조종이 돌고 있는지. 앱 첫 화면의 상태 점이 이 값을 본다. */
+        @Volatile var running = false
 
         /** 커서 감도(배율). 앱 설정의 슬라이더가 이 값을 바꾼다. */
         @Volatile var sensitivity = Prefs.DEFAULT_SENSITIVITY
@@ -182,6 +185,7 @@ class CamService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         Log.i(TAG, "손터치 $BUILD_TAG 시작")
+        running = true
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel("c", "손터치", NotificationManager.IMPORTANCE_LOW))
         val n = Notification.Builder(this, "c").setContentTitle("손 조종 켜짐 (앱에서 정지)")
@@ -340,12 +344,8 @@ class CamService : LifecycleService() {
             web.evaluateJavascript("act('$mode')", null)
             return
         }
-        val touch = TouchService.instance ?: return
-        if (mode == "") { touch.hideChar(); return }
-        touch.showChar(mode)
-        main.removeCallbacksAndMessages("char")
-        if (mode != "scared") main.postAtTime({ touch.hideChar() }, "char",
-            SystemClock.uptimeMillis() + if (mode == "study") 12800 else 4600)
+        // v9: 다른 앱을 쓰는 중에는 캐릭터 창을 겹쳐 띄우지 않는다(시야를 가리지 않게).
+        TouchService.instance?.hideChar()
     }
 
     private fun face(box: RectF?) {
@@ -618,6 +618,7 @@ class CamService : LifecycleService() {
 
     override fun onDestroy() {
         alive = false
+        running = false
         jarvis?.stop()
         jarvis = null
         runCatching { tts?.shutdown() }

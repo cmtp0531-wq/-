@@ -3,11 +3,11 @@
 *{margin:0;box-sizing:border-box}html,body{height:100%;overflow:hidden}
 body{background:#000;color:#f4f3ff;font-family:sans-serif}
 #c{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
-#clock{position:fixed;right:2%;top:40%;text-align:center;pointer-events:none}
-#time{font-size:32px;font-variant-numeric:tabular-nums}
-@media(max-aspect-ratio:7/5){#clock{right:0;left:0;top:4%}}
+#clock{position:fixed;left:0;right:0;top:1.4%;text-align:center;pointer-events:none;opacity:.5}
+#time{font-size:15px;font-variant-numeric:tabular-nums;letter-spacing:.4px}
+#date{font-size:10px;margin-top:2px}
 #say{position:fixed;left:0;right:0;top:30%;margin:auto;width:fit-content;background:#fff;color:#141638;padding:12px 24px;border-radius:30px;font-size:30px;display:none;z-index:2}
-body.study #clock{top:3%;left:0;right:0}body.study #time{font-size:10vw}
+body.study #clock{left:0;right:0;top:1.4%}body.study #time{font-size:15px}
 body.ov{background:none;animation:in 1s;transition:opacity .5s}@keyframes in{from{opacity:0}}
 .ov #clock{display:none}.ov.study #clock{display:block}.ov.study{background:#000000dd}.ov.sulk #c{opacity:.5}.ov.gone{opacity:0}
 #who{position:fixed;left:50%;transform:translateX(-50%);bottom:9%;background:#000c;color:#ffd54a;padding:8px 18px;border-radius:20px;font-size:18px;display:none;z-index:3}
@@ -34,7 +34,7 @@ function eye(i,p,st){
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 function spring(o,goal,dt,k,damp){o.v+=((goal-o.p)*k-o.v*damp)*dt;o.p+=o.v*dt}
 const sp=()=>({p:0,v:0}),J=sp(),EL=sp(),ER=sp(),BL=sp(),BR=sp(),PL=sp(),PR=sp();
-const MAX=85,ov=location.hash.slice(1);let mode='',t0=0,faceAt=-9999; // 볼이 늘어나는 최대치
+const MAX=85,ov=location.hash.slice(1);let mode='',t0=0,faceAt=-9999,talkAt=0; // 볼이 늘어나는 최대치 / talkAt>0 이면 말하는 중
 let view={s:1,ox:0,oy:0},grab=null,prev=null,last=0,blinkAt=2,wob=3,seen=-9999;
 // 잡기·문지르기 (터치와 손 커서 공용)
 function point(px,py,down){
@@ -42,13 +42,15 @@ function point(px,py,down){
  if(performance.now()-faceAt>1000)tg.x=clamp((px-innerWidth/2)/(innerWidth/2),-1,1),tg.y=clamp((py-innerHeight*.7)/(innerHeight/2),-1,1);
  if(prev){const dx=clamp(X-prev,-60,60);EL.v+=dx*.008;ER.v+=dx*.008}prev=X;
  if(!down){grab=null;return}
- if(!grab&&Y>780&&Y<1100&&X>0&&X<870)grab={side:X<435?-1:1,x:X};
+ if(!grab&&Y>D.head[1]&&Y<D.head[1]+D.head[3]&&X>D.head[0]-40&&X<D.head[0]+D.head[2]+40)grab={side:X<435?-1:1,x:X};
  if(grab)grab.pull=clamp((X-grab.x)*grab.side,-30,MAX);
 }
 function release(){grab=null;prev=null}
 window.hand=(nx,ny,down)=>{if(nx<0)release();else point(nx*innerWidth,ny*innerHeight,down)};
 window.face=(gx,gy)=>{faceAt=performance.now();tg.x=clamp(gx,-1,1);tg.y=clamp(gy,-1,1)};
 window.act=m=>{mode=m;t0=performance.now()/1000;document.body.className=(ov?'ov ':'')+(m||(ov?'gone':''))};
+// 말하는 동안 입이 움직인다(외부 TTS 재생 시작/끝에 앱이 부른다)
+window.talking=on=>{talkAt=on?performance.now()/1000:0};
 window.who=n=>{const e=document.getElementById('who');if(!e)return;if(!n){e.style.display='none';return}e.textContent=n+'님, 어서 와';e.style.display='block';clearTimeout(window.wt);window.wt=setTimeout(()=>{e.style.display='none'},6000)};
 c.onpointerdown=e=>point(e.clientX,e.clientY,true);
 c.onpointermove=e=>{if(e.buttons)point(e.clientX,e.clientY,true)};
@@ -57,12 +59,16 @@ function draw(ms){
  requestAnimationFrame(draw);
  const now=ms/1000,dt=Math.min(.04,now-last);last=now;const s=Math.sin;
  const q=devicePixelRatio||1,W=Math.round(innerWidth*q),H=Math.round(innerHeight*q);if(c.width!==W||c.height!==H){c.width=W;c.height=H}
- const S=Math.min(W/940,H/1220)*(mode==='study'?.66:1),bx=W/2-425*S,by=H-1184*S;view={s:S/q,ox:bx/q,oy:by/q};
+ // v9: 블래키를 화면 가운데에 크게 놓는다(귀끝 y=0 ~ 발끝 y=1184 기준, 중심 y=600).
+ const S=Math.min(W/920,H/1340)*(mode==='study'?.72:1),bx=W/2-435*S,by=H/2-592*S;view={s:S/q,ox:bx/q,oy:by/q};
  if(now>wob){wob=now+3+Math.random()*2;J.v+=.35;EL.v-=.5;ER.v+=.5}
  const t=now-t0;let lid=0,mo=0,ear=0,sh=0,puff=0,zz=false;
  if(mode==='sulk'){ear=.12;tg.x=-.7;tg.y=-.2;if(t>4)act('')}
  if(mode==='study'){if(t>4&&t<7){mo=s((t-4)/3*Math.PI);ear=mo*.8}if(t>=7){zz=true;ear=.9}if(t>12)act('')}
  if(mode==='scared'){ear=.8;sh=s(now*55)*9;tg.x=s(now*9)*.9}
+ if(mode==='happy'){ear=-.3;tg.y=-.35;if(t>4.5)act('')}
+ if(talkAt&&now-talkAt>120)talkAt=0;   // 신호가 끊겼을 때 입이 계속 움직이지 않게
+ if(talkAt){const u=now*8.3;mo=Math.max(mo,.14+.46*Math.abs(s(u)*.62+s(u*2.31)*.38));ear=Math.max(ear,mo*.25)}
  $('say').style.display=mode==='study'&&t<4?'block':'none';
  spring(J,0,dt,200,8);spring(EL,-ear,dt,130,9);spring(ER,ear,dt,130,7);
  spring(BL,-EL.v*16+s(now*1.7)*9,dt,90,5);spring(BR,-ER.v*16+s(now*1.7+2)*9,dt,90,5);
@@ -82,10 +88,11 @@ function draw(ms){
   for(let r=0;r<eh;r+=6){const u=Math.max(0,(560-ey-r)/560),m=Math.min(6,eh-r);ox.drawImage(IMG[n],0,r,ew,m,200+ex+bend*u*u,r,ew,m)}
   x.save();x.translate(px,560);x.rotate(clamp(ang,-1,1));x.translate(-px,-560);x.drawImage(off,-200,ey);x.restore()}
  x.drawImage(IMG.ring,...D.ring);
- for(let i=0;i<2;i++){x.save();x.translate((i?dR:-dL)*bump(D.eye[i].cy)*.6,0);Q[i]+=(lid-Q[i])*k;eye(i,zz?1:mo>.1?Math.min(1,mo*1.6):blink,mode==='scared'?'d':'o');x.restore()}
+ for(let i=0;i<2;i++){x.save();x.translate((i?dR:-dL)*bump(D.eye[i].cy)*.6,0);Q[i]+=(lid-Q[i])*k;eye(i,zz?1:(mode==='happy'?.34:(mo>.1&&mode==='study'?Math.min(1,mo*1.6):blink)),mode==='scared'?'d':'o');x.restore()}
  x.beginPath();x.ellipse(435,919,9,5,0,0,7);x.fillStyle='#08080a';x.fill();
- if(mode==='sulk'||mode==='scared'){x.beginPath();if(mode==='sulk'){x.moveTo(412,968);x.quadraticCurveTo(422,942,437,961);x.quadraticCurveTo(452,942,462,968)}else for(let i=-50;i<=50;i+=5)x.lineTo(437+i,962+s(i/11+now*14)*9);line(8)}
- else if(mo>.05||zz){const r=zz?16:14+mo*48,h=zz?11:mo*75;x.beginPath();x.ellipse(437,955+h,r,h+3,0,0,7);x.fillStyle='#4d0715';x.fill();line(7)}
+ if(mode==='happy'&&mo<=.05){x.beginPath();x.moveTo(404,950);x.quadraticCurveTo(437,986,470,950);line(7)}
+ else if(mode==='sulk'||mode==='scared'){x.beginPath();if(mode==='sulk'){x.moveTo(412,968);x.quadraticCurveTo(422,942,437,961);x.quadraticCurveTo(452,942,462,968)}else for(let i=-50;i<=50;i+=5)x.lineTo(437+i,962+s(i/11+now*14)*9);line(8)}
+ else if(mo>.05||zz){const r=zz?16:22+mo*48,h=zz?11:16+mo*64;x.beginPath();x.ellipse(437,952+h*.55,r,h,0,0,7);x.fillStyle='#4d0715';x.fill();line(7)}
  else x.drawImage(IMG.mouth,...D.mo);
  brow+=((mode==='sulk'?1:0)-brow)*(1-Math.exp(-dt*5));
  if(brow>.02){x.globalAlpha=brow;for(const d of[1,-1]){const X=v=>430-d*v,lift=(1-brow)*18;x.beginPath();x.moveTo(X(262),830+lift);x.quadraticCurveTo(X(200),822+lift,X(135),790+lift);line(15)}x.globalAlpha=1}

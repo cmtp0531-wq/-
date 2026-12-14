@@ -72,6 +72,26 @@ class Prefs(ctx: Context) {
             put("geminiModel", v.trim().ifBlank { DEFAULT_MODEL })
         }
 
+    /** 채팅창이 쓰는 일반 텍스트 모델 (자비스의 live 모델과 따로 둔다) */
+    var chatModel: String
+        get() = p.getString("chatModel", DEFAULT_CHAT_MODEL) ?: DEFAULT_CHAT_MODEL
+        set(v) {
+            put("chatModel", v.trim().ifBlank { DEFAULT_CHAT_MODEL })
+        }
+
+    // ── 목소리 (ElevenLabs) ──────────────────────────────────────────────────
+    var elevenKey: String
+        get() = p.getString("elevenKey", "") ?: ""
+        set(v) {
+            put("elevenKey", v.trim())
+        }
+
+    var elevenVoice: String
+        get() = p.getString("elevenVoice", DEFAULT_VOICE) ?: DEFAULT_VOICE
+        set(v) {
+            put("elevenVoice", v.trim().ifBlank { DEFAULT_VOICE })
+        }
+
     // ── 커서 ────────────────────────────────────────────────────────────────
     var sensitivity: Float
         get() = p.getFloat("sensitivity", DEFAULT_SENSITIVITY)
@@ -84,6 +104,15 @@ class Prefs(ctx: Context) {
     companion object {
         /** 사용자가 키를 넣기 전에도 열리도록 두는 기본 모델 이름. 설정에서 바로 바꿀 수 있다. */
         const val DEFAULT_MODEL = "models/gemini-2.0-flash-live-001"
+
+        /** 채팅창 기본 모델. live 모델 이름을 넣어도 ChatEngine 이 이 이름으로 바꿔 부른다. */
+        const val DEFAULT_CHAT_MODEL = "gemini-2.5-flash"
+
+        /** ElevenLabs 기본 목소리(Adam). 설정에서 Voice ID 로 바꿀 수 있다. */
+        const val DEFAULT_VOICE = "pNInz6obpgDQGcFmaJgB"
+
+        /** ElevenLabs 모델. 한국어가 되면서 빠른 모델. */
+        const val ELEVEN_MODEL = "eleven_flash_v2_5"
 
         /** 커서 기본 감도. 너무 빠르다는 피드백을 받아 0.55 로 낮춰 두었다. */
         const val DEFAULT_SENSITIVITY = 0.55f
