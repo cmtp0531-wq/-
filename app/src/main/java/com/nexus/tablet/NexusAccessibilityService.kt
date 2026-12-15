@@ -4,21 +4,25 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Path
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * v0.2.0: Termux + ADB 브리지 대신 앱 자체 접근성 서비스로 화면을 읽고 조작한다.
+ * v0.2.2: 조작 지점을 화면에 커서로 보여 주고, 행동 결과에 최신 화면을 함께 실어 보낸다.
+ *         앱 이름 찾기를 런처 목록 + 별칭 + 초성으로 넓히고, 유튜브 검색을 인텐트로 바로 연다.
  * 사용자가 Android 설정에서 직접 켠 경우에만 동작하며, 모든 동작은 사용자가 요청한 작업의
  * 도구 호출(functionCall)로만 일어난다.
  */
@@ -31,39 +35,103 @@ class NexusAccessibilityService : AccessibilityService() {
 
         private const val MAX_ITEMS = 80
         private const val MAX_DEPTH = 60
+        private const val QUERY_ALL = "android.permission.QUERY_ALL_PACKAGES"
 
-        // 블래키 브리지의 앱 이름 표를 그대로 옮겨 라벨 검색이 빗나갈 때 먼저 시도한다.
-        private val APP_HINTS = linkedMapOf(
-            "유튜브" to "com.google.android.youtube",
-            "유튜브 뮤직" to "com.google.android.apps.youtube.music",
-            "크롬" to "com.android.chrome",
-            "카카오톡" to "com.kakao.talk",
-            "설정" to "com.android.settings",
-            "네이버" to "com.nhn.android.search",
-            "지도" to "com.google.android.apps.maps",
-            "지메일" to "com.google.android.gm",
-            "플레이스토어" to "com.android.vending",
-            "계산기" to "com.google.android.calculator",
-            "시계" to "com.google.android.deskclock",
-            "전화" to "com.google.android.dialer",
-            "메시지" to "com.google.android.apps.messaging",
-            "인스타그램" to "com.instagram.android"
+        /** 행동 뒤 UI가 바뀔 시간. 이만큼 기다린 다음 최신 화면을 결과에 붙인다. */
+        private val ACTION_WAIT = mapOf(
+            "open_app" to 900L,
+            "open_url" to 1000L,
+            "tap" to 550L,
+            "swipe" to 480L,
+            "scroll" to 550L,
+            "key" to 550L,
+            "type" to 350L,
+            "play_youtube" to 1400L
+        )
+
+        private val CHOSUNG = arrayOf(
+            "ㄱ", "ㄲ", "ㄴ", "ㄷ", "ㄸ", "ㄹ", "ㅁ", "ㅂ", "ㅃ", "ㅅ",
+            "ㅆ", "ㅇ", "ㅈ", "ㅉ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ"
+        )
+
+        /** 줄임말·별칭 → 앱 라벨/패키지 후보. 띄어쓰기는 모두 제거한 소문자로 적는다. */
+        private val APP_ALIASES: Map<String, List<String>> = mapOf(
+            "카톡" to listOf("카카오톡", "kakaotalk", "com.kakao.talk"),
+            "카카오톡" to listOf("카카오톡", "kakaotalk", "com.kakao.talk"),
+            "인스타" to listOf("인스타그램", "instagram", "com.instagram.android"),
+            "인스타그램" to listOf("instagram", "인스타그램", "com.instagram.android"),
+            "페북" to listOf("페이스북", "facebook", "com.facebook.katana"),
+            "페메" to listOf("messenger", "메신저"),
+            "멜론" to listOf("melon", "멜론"),
+            "윱" to listOf("유튜브", "youtube", "com.google.android.youtube"),
+            "유튭" to listOf("유튜브", "youtube", "com.google.android.youtube"),
+            "유튜브" to listOf("유튜브", "youtube", "com.google.android.youtube"),
+            "유튜브뮤직" to listOf("youtubemusic", "유튜브뮤직", "com.google.android.apps.youtube.music"),
+            "크롬" to listOf("chrome", "크롬", "com.android.chrome"),
+            "설정" to listOf("설정", "settings", "com.android.settings"),
+            "넷플" to listOf("netflix", "넷플릭스"),
+            "넷플릭스" to listOf("netflix", "넷플릭스"),
+            "스포티" to listOf("spotify", "스포티파이"),
+            "스포티파이" to listOf("spotify", "스포티파이"),
+            "티빙" to listOf("tving", "티빙"),
+            "웨이브" to listOf("wavve", "웨이브"),
+            "쿠팡" to listOf("쿠팡", "coupang"),
+            "배민" to listOf("배달의민족", "배민", "baemin"),
+            "배달" to listOf("배달의민족", "배민", "baemin"),
+            "지도" to listOf("지도", "maps", "com.google.android.apps.maps"),
+            "네이버지도" to listOf("네이버지도", "navermap"),
+            "지메일" to listOf("gmail", "지메일", "com.google.android.gm"),
+            "메일" to listOf("gmail", "지메일"),
+            "플스" to listOf("play스토어", "플레이스토어", "vending"),
+            "플레이스토어" to listOf("play스토어", "플레이스토어", "vending"),
+            "계산기" to listOf("계산기", "calculator"),
+            "시계" to listOf("시계", "clock", "deskclock"),
+            "알람" to listOf("시계", "clock", "deskclock"),
+            "전화" to listOf("전화", "phone", "dialer"),
+            "메시지" to listOf("메시지", "messages"),
+            "문자" to listOf("메시지", "messages"),
+            "카메라" to listOf("카메라", "camera"),
+            "갤러리" to listOf("갤러리", "photos", "gallery"),
+            "사진" to listOf("갤러리", "photos", "gallery"),
+            "디스코드" to listOf("discord", "디스코드"),
+            "텔레그램" to listOf("telegram", "텔레그램"),
+            "당근" to listOf("당근마켓", "karrot"),
+            "토스" to listOf("toss", "토스"),
+            "챗지피티" to listOf("chatgpt", "챗지피티"),
+            "지피티" to listOf("chatgpt"),
+            "제미나이" to listOf("gemini", "제미나이"),
+            "클로드" to listOf("claude", "클로드"),
+            "줌" to listOf("zoom", "줌"),
         )
     }
+
+    private var cursor: CursorOverlay? = null
+    private var hud: HudOverlay? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        cursor = CursorOverlay(this)
+        hud = HudOverlay(this)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        releaseOverlays()
         if (instance === this) instance = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        releaseOverlays()
         if (instance === this) instance = null
         super.onDestroy()
+    }
+
+    private fun releaseOverlays() {
+        runCatching { cursor?.destroy() }
+        runCatching { hud?.destroy() }
+        cursor = null
+        hud = null
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
@@ -79,10 +147,21 @@ class NexusAccessibilityService : AccessibilityService() {
         val items = JSONArray()
         collect(root, items, 0)
         val dm = resources.displayMetrics
+        cursor?.blink()
         return JSONObject()
             .put("ok", true)
             .put("screen", JSONObject().put("w", dm.widthPixels).put("h", dm.heightPixels))
             .put("items", items)
+    }
+
+    /** device_action 결과에 실어 보낼 최신 화면 요약(크기 + 항목 + 지금 앱). */
+    fun snapshot(): JSONObject {
+        val full = readScreenJson()
+        if (full.has("error")) return JSONObject().put("error", full.optString("error"))
+        val out = JSONObject()
+        out.put("size", full.optJSONObject("screen"))
+        full.optJSONArray("items")?.let { out.put("items", it) }
+        return out
     }
 
     private fun collect(node: AccessibilityNodeInfo?, out: JSONArray, depth: Int) {
@@ -110,11 +189,19 @@ class NexusAccessibilityService : AccessibilityService() {
         }
     }
 
+    // ---------------------------------------------------------------- 화면 오버레이
+
+    /** 에이전트가 화면을 조작하는 동안 가장자리 글로우 + 블래키 배지를 띄운다. */
+    fun setAgentBusy(busy: Boolean) {
+        if (busy) hud?.show() else hud?.hide()
+    }
+
     // ---------------------------------------------------------------- 동작
 
     /** 좌표 탭. 0길이 패스는 제스처가 취소되므로 lineTo(x+1, y+1)로 길이를 준다. */
     fun tap(x: Int, y: Int): Boolean {
         val (cx, cy) = clamp(x, y)
+        cursor?.show(cx, cy)
         val path = Path().apply {
             moveTo(cx.toFloat(), cy.toFloat())
             lineTo((cx + 1).toFloat(), (cy + 1).toFloat())
@@ -126,13 +213,16 @@ class NexusAccessibilityService : AccessibilityService() {
     fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, duration: Long = 300L): Boolean {
         val (sx, sy) = clamp(x1, y1)
         val (ex, ey) = clamp(x2, y2)
+        cursor?.moveTo(sx, sy)
         val path = Path().apply {
             moveTo(sx.toFloat(), sy.toFloat())
             lineTo(ex.toFloat(), ey.toFloat())
         }
         if (sx == ex && sy == ey) return false
         val stroke = GestureDescription.StrokeDescription(path, 0L, duration.coerceIn(80L, 3000L))
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        val fired = dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        cursor?.moveTo(ex, ey)
+        return fired
     }
 
     /** 화면 크기 기준 스크롤. down/up은 세로, left/right는 가로. */
@@ -151,24 +241,41 @@ class NexusAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** 포커스된 입력창에 ACTION_SET_TEXT로 바로 넣는다. 실패하면 클립보드 붙여넣기로 재시도(한글 대응). */
-    fun typeText(text: String): Boolean {
+    /**
+     * 포커스된 입력창에 ACTION_SET_TEXT로 바로 넣는다. 실패하면 클립보드 붙여넣기로 재시도(한글 대응).
+     * submit이 true면 입력 뒤에 검색/전송(엔터)까지 눌러 준다.
+     */
+    fun typeText(text: String, submit: Boolean = false): Boolean {
         if (text.isEmpty()) return false
         val target = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?.takeIf { it.isEditable }
             ?: findEditable(rootInActiveWindow)
             ?: return false
 
+        // 어디에 입력하는지 커서로 보여 준다.
+        runCatching {
+            val rect = Rect()
+            target.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) cursor?.moveTo(rect.centerX(), rect.centerY())
+        }
+
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
-
-        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            ?: return false
-        clipboard.setPrimaryClip(ClipData.newPlainText("nexus", text))
-        return target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        val typed = if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            true
+        } else {
+            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            if (clipboard == null) {
+                false
+            } else {
+                clipboard.setPrimaryClip(ClipData.newPlainText("nexus", text))
+                target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            }
+        }
+        if (typed && submit) pressEnter()
+        return typed
     }
 
     private fun findEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
@@ -191,52 +298,190 @@ class NexusAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * 엔터/검색. IME_ENTER → 검색 버튼 클릭 순으로 시도해 "입력만 하고 검색이 안 되는" 경우를 줄인다.
+     */
     private fun pressEnter(): Boolean {
         val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?: findEditable(rootInActiveWindow)
-            ?: return false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        if (focused != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+                return true
+            }
         }
-        return focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (clickSearchButton()) return true
+        if (focused != null) {
+            return focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+        return false
     }
 
-    fun openApp(query: String): JSONObject {
-        val q = query.trim()
-        if (q.isBlank()) return JSONObject().put("error", "앱 이름이나 패키지명이 필요해.")
+    /** 화면에서 '검색/Search'라고 적힌 클릭 가능한 노드를 찾아 누른다. */
+    private fun clickSearchButton(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val words = listOf("검색", "search", "찾기", "돋보기")
+        val hit = findByLabel(root, words, 0) ?: return false
+        var node: AccessibilityNodeInfo? = hit
+        while (node != null) {
+            if (node.isClickable) {
+                return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            node = node.parent
+        }
+        return false
+    }
 
+    private fun findByLabel(
+        node: AccessibilityNodeInfo?,
+        words: List<String>,
+        depth: Int
+    ): AccessibilityNodeInfo? {
+        if (node == null || depth > 40) return null
+        val label = (node.text?.toString() ?: "") + " " + (node.contentDescription?.toString() ?: "")
+        val lowered = label.lowercase()
+        if (words.any { lowered.contains(it) }) return node
+        for (i in 0 until node.childCount) {
+            findByLabel(node.getChild(i), words, depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    // ---------------------------------------------------------------- 앱 찾기
+
+    private class AppEntry(val pkg: String, val label: String)
+
+    private fun normalize(value: String): String =
+        value.lowercase().replace(Regex("[\\s·._\\-()\\[\\]]"), "")
+
+    private fun chosung(value: String): String {
+        val out = StringBuilder()
+        for (ch in value) {
+            val code = ch.code
+            if (code in 0xAC00..0xD7A3) {
+                out.append(CHOSUNG[(code - 0xAC00) / 588])
+            } else if (ch.isLetterOrDigit()) {
+                out.append(ch.lowercaseChar())
+            }
+        }
+        return out.toString()
+    }
+
+    /** 런처에 실제로 보이는 앱 목록(패키지 중복 제거). */
+    private fun launcherApps(): List<AppEntry> {
         val pm = packageManager
-
-        val hinted = APP_HINTS[q]
-            ?: APP_HINTS.entries.firstOrNull { q.contains(it.key) || it.key.contains(q) }?.value
-        if (hinted != null) launch(hinted)?.let { return it }
-
-        if (q.contains(".")) launch(q)?.let { return it }
-
-        val apps = try {
-            pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = try {
+            pm.queryIntentActivities(intent, 0)
         } catch (e: Exception) {
             emptyList()
         }
-        val byLabel: (Boolean) -> String? = { exact ->
-            apps.firstOrNull {
-                val label = runCatching { pm.getApplicationLabel(it).toString() }.getOrDefault("")
-                if (exact) label.equals(q, ignoreCase = true)
-                else label.contains(q, ignoreCase = true)
-            }?.packageName
+        val out = LinkedHashMap<String, AppEntry>()
+        for (info in resolved) {
+            val pkg = info.activityInfo?.packageName ?: continue
+            if (out.containsKey(pkg)) continue
+            val label = runCatching { info.loadLabel(pm).toString().trim() }
+                .getOrNull().orEmpty().ifBlank { pkg }
+            out[pkg] = AppEntry(pkg, label)
         }
-        val pkg = byLabel(true)
-            ?: byLabel(false)
-            ?: apps.firstOrNull { it.packageName.contains(q, ignoreCase = true) }?.packageName
-            ?: return JSONObject().put("error", "앱을 찾지 못했어: $q")
+        return out.values.toList()
+    }
 
-        return launch(pkg) ?: JSONObject().put("error", "이 앱은 실행할 수 없어: $pkg")
+    private fun aliasKeys(query: String): List<String> {
+        val q = normalize(query)
+        val base = APP_ALIASES[q] ?: emptyList()
+        val contained = APP_ALIASES.entries
+            .filter { q.length >= 2 && (q.contains(it.key) || it.key.contains(q)) }
+            .flatMap { it.value }
+        return (listOf(q) + base + contained).map { normalize(it) }.filter { it.isNotBlank() }.distinct()
+    }
+
+    private fun scoreApp(keys: List<String>, chos: String, app: AppEntry): Int {
+        val label = normalize(app.label)
+        val pkg = app.pkg.lowercase()
+        var best = 0
+        for (k in keys) {
+            if (k == label) best = maxOf(best, 100)
+            else if (k.isNotBlank() && label.startsWith(k) && k.length >= 2) best = maxOf(best, 84)
+            else if (k.length >= 2 && label.contains(k)) best = maxOf(best, 70)
+            else if (k.length >= 3 && pkg.contains(k)) best = maxOf(best, 52)
+        }
+        if (chos.length >= 2) {
+            val lc = chosung(app.label)
+            if (lc == chos) best = maxOf(best, 62)
+            else if (lc.contains(chos)) best = maxOf(best, 44)
+        }
+        return best
+    }
+
+    fun openApp(query: String): JSONObject {
+        val raw = query.trim()
+        if (raw.isBlank()) return err("앱 이름이나 패키지명이 필요해.")
+
+        // 1) 패키지명을 그대로 준 경우
+        if (raw.contains(".")) launch(raw)?.let { if (it.optBoolean("ok")) return it }
+
+        val apps = launcherApps()
+        if (apps.isEmpty()) return err("설치된 앱 목록을 읽지 못했어. (권한: $QUERY_ALL)")
+
+        val q = normalize(raw)
+        val keys = aliasKeys(raw)
+        val chos = chosung(raw)
+
+        var bestScore = 0
+        var bestApp: AppEntry? = null
+        for (app in apps) {
+            val s = scoreApp(keys, chos, app)
+            if (s > bestScore) {
+                bestScore = s
+                bestApp = app
+            }
+        }
+        if (bestApp != null && bestScore >= 44) {
+            val launched = launch(bestApp.pkg)
+            if (launched != null && launched.optBoolean("ok")) {
+                launched.put("matched", if (bestScore >= 100) "label" else "similar")
+                return launched
+            }
+        }
+
+        // 3) 못 찾았으면 비슷해 보이는 앱 5개를 후보로 같이 준다.
+        val candidates = ArrayList<String>()
+        for (app in apps) {
+            val label = normalize(app.label)
+            val similar = label.any { ch -> q.contains(ch) } || chos.any { ch -> chosung(app.label).contains(ch.toString()) }
+            if (similar) candidates.add("${app.label} (${app.pkg})")
+            if (candidates.size >= 5) break
+        }
+        if (candidates.isEmpty()) {
+            for (app in apps) {
+                candidates.add("${app.label} (${app.pkg})")
+                if (candidates.size >= 5) break
+            }
+        }
+        val out = err("앱을 찾지 못했어: $raw. 설치된 앱 ${apps.size}개 중 비슷한 후보를 candidates에 넣었어. 다른 이름으로 다시 불러 봐.")
+        out.put("candidates", JSONArray(candidates))
+        return out
     }
 
     private fun launch(pkg: String): JSONObject? {
         val pm = packageManager
-        val intent = pm.getLaunchIntentForPackage(pkg) ?: return null
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        var intent = pm.getLaunchIntentForPackage(pkg)
+        if (intent == null) {
+            val probe = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setPackage(pkg)
+            val resolved = runCatching { pm.queryIntentActivities(probe, 0) }.getOrNull().orEmpty()
+            val component = resolved.firstOrNull()?.activityInfo?.let {
+                ComponentName(it.packageName, it.name)
+            }
+            if (component != null) {
+                intent = Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setComponent(component)
+            }
+        }
+        if (intent == null) return null
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         return try {
             startActivity(intent)
             val label = runCatching {
@@ -248,9 +493,49 @@ class NexusAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * 유튜브 앱을 검색 결과 화면으로 바로 연다.
+     * 앱 검색 딥링크 → 웹 검색 주소 순으로 시도하고, 실패하면 브라우저로 연다.
+     */
+    fun openYouTubeSearch(query: String): JSONObject {
+        val q = query.trim()
+        if (q.isBlank()) return err("검색어가 필요해.")
+        val encoded = Uri.encode(q)
+        val attempts = ArrayList<Intent>()
+        for (pkg in listOf("com.google.android.youtube", "com.google.android.apps.youtube.music")) {
+            attempts.add(
+                Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube://results?search_query=$encoded"))
+                    .setPackage(pkg)
+            )
+            attempts.add(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://www.youtube.com/results?search_query=$encoded")
+                ).setPackage(pkg)
+            )
+        }
+        attempts.add(
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded"))
+        )
+        for (intent in attempts) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            try {
+                startActivity(intent)
+                return JSONObject()
+                    .put("ok", true)
+                    .put("app", "YouTube")
+                    .put("query", q)
+                    .put("note", "유튜브 검색 결과 화면을 열었어. screen.items에서 첫 번째 영상(제목/썸네일)을 tap 해서 재생 화면까지 들어간 걸 확인해.")
+            } catch (e: Exception) {
+                // 다음 방법으로
+            }
+        }
+        return err("유튜브를 열지 못했어. 설치 상태를 확인해.")
+    }
+
     fun openUrl(url: String): JSONObject {
         val raw = url.trim()
-        if (raw.isBlank()) return JSONObject().put("error", "주소가 필요해.")
+        if (raw.isBlank()) return err("주소가 필요해.")
         val full = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
         return try {
             startActivity(
@@ -258,14 +543,20 @@ class NexusAccessibilityService : AccessibilityService() {
             )
             JSONObject().put("ok", true).put("url", full)
         } catch (e: Exception) {
-            JSONObject().put("error", "브라우저를 열지 못했어: ${e.message ?: full}")
+            err("브라우저를 열지 못했어: ${e.message ?: full}")
         }
     }
 
-    /** Gemini functionCall(device_action) 한 건을 실행하고 결과 JSON을 돌려준다. */
-    fun deviceAction(args: JSONObject): JSONObject {
+    // ---------------------------------------------------------------- 도구 실행
+
+    /**
+     * Gemini functionCall(device_action) 한 건을 실행하고 결과 JSON을 돌려준다.
+     * ok/실패와 상관없이 UI가 바뀔 시간만큼 기다린 뒤 최신 화면을 "screen"으로 함께 넣는다.
+     */
+    suspend fun deviceAction(args: JSONObject, includeScreen: Boolean = true): JSONObject {
         val action = args.optString("action").lowercase()
-        return try {
+        val started = SystemClock.elapsedRealtime()
+        val result = try {
             when (action) {
                 "tap" -> {
                     if (!args.has("x") || !args.has("y")) return err("tap에는 x, y가 필요해.")
@@ -275,22 +566,43 @@ class NexusAccessibilityService : AccessibilityService() {
                     if (!args.has("x") || !args.has("y") || !args.has("x2") || !args.has("y2")) {
                         return err("swipe에는 x, y, x2, y2가 필요해.")
                     }
-                    ok(swipe(args.optInt("x"), args.optInt("y"), args.optInt("x2"), args.optInt("y2")))
+                    ok(
+                        swipe(
+                            args.optInt("x"), args.optInt("y"),
+                            args.optInt("x2"), args.optInt("y2"),
+                            args.optLong("duration", 300L)
+                        )
+                    )
                 }
                 "scroll" -> ok(scroll(args.optString("direction", "down")))
-                "type" -> ok(typeText(args.optString("text")))
+                "type" -> {
+                    val submit = args.optBoolean("submit", false)
+                    val typed = typeText(args.optString("text"), submit)
+                    ok(typed).put("submitted", submit && typed)
+                }
                 "key" -> ok(performKey(args.optString("name")))
-                "open_app" -> openApp(args.optString("app"))
-                "open_url" -> openUrl(args.optString("text"))
+                "open_app" -> openApp(args.optString("app", args.optString("text")))
+                "open_url" -> openUrl(args.optString("text", args.optString("url")))
+                "play_youtube" -> openYouTubeSearch(args.optString("query", args.optString("text")))
                 else -> err("알 수 없는 action: $action")
             }
         } catch (e: Exception) {
             err(e.message ?: "실행 실패")
         }
+
+        if (!includeScreen) return result
+        val wait = args.optLong("wait", ACTION_WAIT[action] ?: 450L).coerceIn(0L, 5000L)
+        val spent = SystemClock.elapsedRealtime() - started
+        if (spent < wait) delay(wait - spent)
+        result.put("screen", snapshot())
+        result.put("waited_ms", wait)
+        return result
     }
 
     private fun ok(success: Boolean): JSONObject =
-        if (success) JSONObject().put("ok", true) else JSONObject().put("ok", false).put("error", "동작이 거부됐어. 화면 상태나 입력창 포커스를 확인해.")
+        if (success) JSONObject().put("ok", true)
+        else JSONObject().put("ok", false)
+            .put("error", "동작이 거부됐어. 화면 상태나 입력창 포커스를 확인해.")
 
     private fun err(message: String): JSONObject = JSONObject().put("error", message)
 
@@ -300,4 +612,5 @@ class NexusAccessibilityService : AccessibilityService() {
         val cy = y.coerceIn(0, (dm.heightPixels - 1).coerceAtLeast(0))
         return cx to cy
     }
+
 }

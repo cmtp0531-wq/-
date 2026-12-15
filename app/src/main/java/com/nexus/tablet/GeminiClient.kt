@@ -9,14 +9,15 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.concurrent.Executors
 import kotlin.random.Random
 
 /**
- * Gemini 클라이언트 (v0.2.1)
- * - gemini-2.5-flash-lite는 404로 종료돼서 목록에서 뺐다.
- * - 요청 전에 /v1beta/models?pageSize=200 으로 이 키에서 generateContent가 되는
- *   flash 계열 모델을 받아 캐시하고, 받지 못하면 기본 목록과 합쳐 중복 없이 시도한다.
- * - 503 / 429 / 500 은 곧바로 포기하지 않고 모델을 바꿔 가며 최대 2바퀴(모델 간 1.2~2초 대기) 돈다.
+ * Gemini 클라이언트 (v0.2.2)
+ * - 시작할 때 모델 목록을 동기로 받지 않는다. 기본 목록으로 바로 쏘고, 목록 갱신은
+ *   백그라운드에서(또는 404가 났을 때만) 한다. 첫 요청 지연을 없애기 위해서다.
+ * - 행동 결과(functionResponse)에 최신 화면을 함께 싣는 구조라 read_screen 왕복을 줄인다.
+ * - 상태 콜백(onStatus)으로 "유튜브 여는 중…" 같은 진행 문구를 UI에 바로 보여 준다.
  * - blacky/app.js 와 같은 도구 선언 + functionCall 왕복 에이전트 루프(최대 10라운드).
  */
 object GeminiClient {
@@ -43,6 +44,12 @@ object GeminiClient {
     /** /v1beta/models 응답을 이 시간 동안 재사용한다. */
     @Volatile private var liveModels: List<String>? = null
     @Volatile private var liveModelsAt = 0L
+    @Volatile private var lastRefreshAt = 0L
+
+    /** 목록 조회는 첫 요청을 막지 않도록 백그라운드 스레드에서만 돌린다. */
+    private val modelRefresher = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "nexus-model-refresh").apply { isDaemon = true }
+    }
 
     class AgentResult(
         val text: String,
@@ -86,7 +93,7 @@ object GeminiClient {
                         .put("name", "read_screen")
                         .put(
                             "description",
-                            "현재 화면의 글자와 버튼 목록을 좌표와 함께 읽는다. 앱을 여는 요청이면 open_app을 먼저 쓰고, 그 밖의 조작 전에도 항상 먼저 부른다."
+                            "지금 화면을 다시 읽는다. device_action 결과에 이미 최신 화면(screen)이 들어 있으므로, 화면이 바뀌었는지 더 볼 때만 쓴다."
                         )
                         .put("parameters", schema(props(), emptyList()))
                 )
@@ -96,7 +103,9 @@ object GeminiClient {
                         .put(
                             "description",
                             "태블릿 조작. action: tap(x,y) swipe(x,y,x2,y2) scroll(direction: up/down/left/right) " +
-                                "type(text) key(name: back/home/recents/enter) open_app(app: 앱 이름 또는 패키지명) open_url(text: 주소)"
+                                "type(text, submit=true면 입력 뒤 검색·전송까지) key(name: back/home/recents/enter) " +
+                                "open_app(app: 앱 이름·줄임말·패키지명) open_url(text: 주소) play_youtube(query: 유튜브 검색 결과 열기). " +
+                                "실행 결과에는 기다린 뒤의 최신 화면(screen.items)이 함께 들어 있다."
                         )
                         .put(
                             "parameters",
@@ -110,11 +119,23 @@ object GeminiClient {
                                     "direction" to obj("STRING"),
                                     "text" to obj("STRING"),
                                     "name" to obj("STRING"),
-                                    "app" to obj("STRING")
+                                    "app" to obj("STRING"),
+                                    "query" to obj("STRING"),
+                                    "submit" to obj("BOOLEAN"),
+                                    "wait" to obj("NUMBER")
                                 ),
                                 listOf("action")
                             )
                         )
+                )
+                .put(
+                    JSONObject()
+                        .put("name", "play_youtube")
+                        .put(
+                            "description",
+                            "유튜브에서 검색어로 영상을 찾아 검색 결과 화면을 연다. 결과의 screen에서 첫 영상을 tap 해 재생 화면까지 들어가 확인한다."
+                        )
+                        .put("parameters", schema(props("query" to obj("STRING")), listOf("query")))
                 )
                 .put(
                     JSONObject()
@@ -142,6 +163,7 @@ object GeminiClient {
         systemPrompt: String,
         history: MutableList<JSONObject>,
         userText: String,
+        onStatus: (String) -> Unit = {},
         executor: suspend (String, JSONObject) -> JSONObject
     ): AgentResult {
         val key = apiKey.trim()
@@ -158,6 +180,7 @@ object GeminiClient {
         var lastModel = ""
 
         repeat(MAX_ROUNDS) {
+            onStatus("생각 중…")
             val contents = JSONArray()
             for (h in history) contents.put(h)
 
@@ -166,7 +189,7 @@ object GeminiClient {
                 .put("contents", contents)
                 .put("tools", TOOLS)
 
-            val attempt = callWithFallback(key, body)
+            val attempt = callWithFallback(key, body, onStatus)
             if (!attempt.ok) {
                 trimHistory(history)
                 return AgentResult(attempt.reason, notes, false, attempt.model)
@@ -206,6 +229,7 @@ object GeminiClient {
                 val name = fc.optString("name")
                 val args = fc.optJSONObject("args") ?: JSONObject()
                 notes.add(describeCall(name, args))
+                onStatus(statusFor(name, args))
                 val result = try {
                     executor(name, args)
                 } catch (e: Exception) {
@@ -233,12 +257,37 @@ object GeminiClient {
     private fun describeCall(name: String, args: JSONObject): String {
         val extra = when (name) {
             "device_action" -> args.optString("action").ifBlank { "" }
+            "play_youtube" -> args.optString("query")
             "set_timer" -> args.optInt("seconds", 0).toString() + "초"
             "read_screen" -> "화면 읽기"
             "get_time" -> "시간"
             else -> ""
         }
         return if (extra.isBlank()) name else "$name · $extra"
+    }
+
+    /** UI에 바로 보여 줄 진행 문구("유튜브 여는 중…" 등). */
+    private fun statusFor(name: String, args: JSONObject): String = when (name) {
+        "read_screen" -> "화면 보는 중…"
+        "get_time" -> "시간 확인 중…"
+        "set_timer" -> "타이머 맞추는 중…"
+        "play_youtube" -> "유튜브에서 '" + args.optString("query").take(16) + "' 찾는 중…"
+        "device_action" -> when (args.optString("action").lowercase()) {
+            "open_app" -> "'" + args.optString("app", args.optString("text")).take(16) + "' 여는 중…"
+            "open_url" -> "주소 여는 중…"
+            "tap" -> "(" + args.optInt("x") + ", " + args.optInt("y") + ") 누르는 중…"
+            "swipe" -> "밀어 넘기는 중…"
+            "scroll" -> when (args.optString("direction").lowercase()) {
+                "up" -> "위로 스크롤하는 중…"
+                "down" -> "아래로 스크롤하는 중…"
+                else -> "스크롤하는 중…"
+            }
+            "type" -> "'" + args.optString("text").take(16) + "' 입력 중…"
+            "key" -> "키 누르는 중…"
+            "play_youtube" -> "유튜브에서 '" + args.optString("query", args.optString("text")).take(16) + "' 찾는 중…"
+            else -> "조작하는 중…"
+        }
+        else -> "처리 중…"
     }
 
     /** 도구 호출과 응답 짝이 깨지지 않도록, 앞에서부터 user 텍스트 발화가 나올 때까지 잘라낸다. */
@@ -263,23 +312,44 @@ object GeminiClient {
     // ------------------------------------------------------------------ 모델 목록
 
     /**
-     * 이 키로 실제 generateContent가 되는 flash 계열 모델을 돌려준다.
-     * 조회 결과는 CACHE_MS 동안 재사용하고, 실패하면 기본 목록만 쓴다.
+     * 시도할 모델 목록. 목록이 없거나 오래됐으면 기본 목록을 곧바로 돌려주고,
+     * 실제 /v1beta/models 조회는 백그라운드로 미룬다(첫 요청 지연 제거).
+     * force=true(404 직후)일 때만 동기로 받아 온다.
      */
     private fun resolveModels(apiKey: String, force: Boolean = false): List<String> {
         val now = System.currentTimeMillis()
         val cached = liveModels
-        if (force || cached == null || now - liveModelsAt > CACHE_MS) {
+        val stale = cached == null || now - liveModelsAt > CACHE_MS
+        if (force) {
             val fetched = fetchModels(apiKey)
             if (fetched.isNotEmpty()) {
                 liveModels = fetched
                 liveModelsAt = now
             }
+        } else if (stale) {
+            kickRefresh(apiKey)
         }
         val merged = ArrayList<String>()
+        // 이미 검증된 기본 목록을 먼저, 발견된 추가 모델을 뒤에 붙인다.
+        for (m in DEFAULT_MODELS) merged.add(m)
         for (m in (liveModels ?: emptyList())) if (!merged.contains(m)) merged.add(m)
-        for (m in DEFAULT_MODELS) if (!merged.contains(m)) merged.add(m)
         return merged.take(MAX_MODELS)
+    }
+
+    /** 목록 조회를 백그라운드 스레드로 넘긴다. 실패해도 60초 안에는 다시 시도하지 않는다. */
+    private fun kickRefresh(apiKey: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastRefreshAt < 60_000L) return
+        lastRefreshAt = now
+        runCatching {
+            modelRefresher.execute {
+                val fetched = fetchModels(apiKey)
+                if (fetched.isNotEmpty()) {
+                    liveModels = fetched
+                    liveModelsAt = System.currentTimeMillis()
+                }
+            }
+        }
     }
 
     /** 404가 난 모델은 캐시에서 빼서 다음 요청부터 건너뛴다. */
@@ -337,7 +407,11 @@ object GeminiClient {
 
     // ------------------------------------------------------------------ HTTP
 
-    private suspend fun callWithFallback(apiKey: String, body: JSONObject): Attempt =
+    private suspend fun callWithFallback(
+        apiKey: String,
+        body: JSONObject,
+        onStatus: (String) -> Unit = {}
+    ): Attempt =
         withContext(Dispatchers.IO) {
             var models = resolveModels(apiKey)
             if (models.isEmpty()) models = DEFAULT_MODELS
@@ -352,6 +426,7 @@ object GeminiClient {
             while (lap < MAX_LAPS) {
                 for ((index, model) in models.withIndex()) {
                     lastModel = model
+                    if (index > 0 || lap > 0) onStatus("다른 모델로 재시도 중…")
                     val attempt = callModel(apiKey, model, body)
                     if (attempt.ok) return@withContext attempt
                     if (attempt.code > 0) lastCode = attempt.code

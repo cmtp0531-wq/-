@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 개인 기기 전용 APK: 설치된 앱을 이름·라벨로 찾아 실행하기 위해 필요 -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <!-- 앱 이름으로 실행할 앱을 찾고(패키지 가시성), Android TTS 엔진을 보기 위한 선언 -->
     <queries>
