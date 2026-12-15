@@ -319,8 +319,8 @@ internal class CursorOverlay(private val service: AccessibilityService) {
             0.790f, 0.632f
         )
 
-        /** 꼭짓점별 모서리 반경(화살표 높이 대비). 끝은 살짝만 둥글게. */
-        private val corners = floatArrayOf(0.045f, 0.130f, 0.120f, 0.120f, 0.110f, 0.120f, 0.140f)
+        /** 꼭짓점별 모서리 반경(화살표 높이 대비). 통통하고 둥글둥글하게 크게 잡는다. */
+        private val corners = floatArrayOf(0.070f, 0.220f, 0.200f, 0.190f, 0.170f, 0.200f, 0.230f)
 
         private fun buildArrow() {
             arrow.reset()
