@@ -154,7 +154,7 @@ private fun NexusScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("NEXUS", style = MaterialTheme.typography.headlineLarge, color = Color(0xFF75E0C0))
-            Text("PERSONAL TABLET AGENT  ·  v0.1.0", color = Color.LightGray)
+            Text("PERSONAL TABLET AGENT  ·  v0.1.1", color = Color.LightGray)
             Text(status, color = Color(0xFF75E0C0), style = MaterialTheme.typography.labelMedium)
 
             OutlinedTextField(
