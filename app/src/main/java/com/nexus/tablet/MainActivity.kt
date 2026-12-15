@@ -115,6 +115,11 @@ private val WARN = Color(0xFFFFA726)
 private const val IDLE_TEXT = "대기 중"
 private const val SETTINGS = "nexus_settings"
 
+// v0.2.3 음성 엔진 3종 — 설정에 저장되는 값
+private const val ENGINE_FISH = "fish"
+private const val ENGINE_ELEVEN = "eleven"
+private const val ENGINE_ANDROID = "android"
+
 private val PERSONA_PRESETS = listOf(
     "자비스" to "정중하고 간결한 집사 말투. 존댓말을 쓰고 군더더기 없이 답한다.",
     "무뚝뚝" to "무뚝뚝하고 담백한 반말. 필요한 말만 한다.",
@@ -128,6 +133,11 @@ class UiState {
     var geminiKey by mutableStateOf("")
     var elevenKey by mutableStateOf("")
     var voiceId by mutableStateOf(ElevenLabsClient.DEFAULT_VOICE_ID)
+    var fishKey by mutableStateOf("")
+    var fishVoiceId by mutableStateOf("")
+
+    /** 지금 쓰는 음성 엔진: fish / eleven / android */
+    var engine by mutableStateOf(ENGINE_ANDROID)
     var persona by mutableStateOf(DEFAULT_PERSONA)
     var status by mutableStateOf(IDLE_TEXT)
     var ttsNote by mutableStateOf("")
@@ -178,8 +188,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         prefs = getSharedPreferences(SETTINGS, Context.MODE_PRIVATE)
         state.geminiKey = prefs.getString("gemini_key", "").orEmpty()
         state.elevenKey = prefs.getString("eleven_key", "").orEmpty()
+        state.fishKey = prefs.getString("fish_key", "").orEmpty()
+        state.fishVoiceId = prefs.getString("fish_voice_id", "").orEmpty()
         state.voiceId = prefs.getString("voice_id", ElevenLabsClient.DEFAULT_VOICE_ID)
             .orEmpty().ifBlank { ElevenLabsClient.DEFAULT_VOICE_ID }
+        state.engine = restoredEngine()
         state.persona = prefs.getString("persona", DEFAULT_PERSONA).orEmpty().ifBlank { DEFAULT_PERSONA }
         state.accessibilityOn = NexusAccessibilityService.instance != null
 
@@ -193,8 +206,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         onGeminiKey = { v -> state.geminiKey = v; prefs.edit().putString("gemini_key", v).apply() },
                         onElevenKey = { v -> state.elevenKey = v; prefs.edit().putString("eleven_key", v).apply() },
                         onVoiceId = { v -> state.voiceId = v; prefs.edit().putString("voice_id", v).apply() },
+                        onFishKey = { v -> setFishKey(v) },
+                        onFishVoiceId = { v -> state.fishVoiceId = v; prefs.edit().putString("fish_voice_id", v).apply() },
+                        onEngine = { e -> pickEngine(e) },
                         onPersona = { v -> state.persona = v; prefs.edit().putString("persona", v).apply() },
                         onTestVoice = { testVoice() },
+                        onTestFish = { testFish() },
                         onLoadVoices = { loadVoices() },
                         onPickVoice = { v -> pickVoice(v) },
                         onOpenAccessibility = { openAccessibilitySettings() },
@@ -394,6 +411,46 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         scope.launch { say("안녕. NEXUS야. 이 목소리 어때?") }
     }
 
+    /** Fish Audio 목소리만 따로 들어보는 버튼. 누르면 엔진을 Fish Audio로 바꾸고 테스트 문장을 말한다. */
+    private fun testFish() {
+        state.engine = ENGINE_FISH
+        scope.launch { say("안녕. NEXUS야. Fish Audio 목소리 테스트야.") }
+    }
+
+    /**
+     * 저장된 엔진 선택이 있으면 그대로 쓰고, 없으면 Fish Audio 키 → ElevenLabs 키 → 기기 기본 TTS 순으로 고른다.
+     * 설정에서 엔진 칩을 직접 고르면 voice_engine_pinned가 켜져서 Fish Audio 키를 넣어도 엔진이 저절로 바뀌지 않는다.
+     */
+    private fun restoredEngine(): String {
+        val pinned = prefs.getBoolean("voice_engine_pinned", false)
+        val saved = prefs.getString("voice_engine", "").orEmpty()
+        if (pinned && (saved == ENGINE_FISH || saved == ENGINE_ELEVEN || saved == ENGINE_ANDROID)) {
+            return saved
+        }
+        return autoEngine()
+    }
+
+    private fun autoEngine(): String = when {
+        state.fishKey.isNotBlank() -> ENGINE_FISH
+        state.elevenKey.isNotBlank() -> ENGINE_ELEVEN
+        else -> ENGINE_ANDROID
+    }
+
+    /** Fish Audio 키를 넣으면(엔진을 직접 고른 적이 없을 때) 바로 Fish Audio가 우선 엔진이 된다. */
+    private fun setFishKey(value: String) {
+        val wasBlank = state.fishKey.isBlank()
+        state.fishKey = value
+        prefs.edit().putString("fish_key", value).apply()
+        if (!prefs.getBoolean("voice_engine_pinned", false)) {
+            state.engine = if (wasBlank && value.isNotBlank()) ENGINE_FISH else autoEngine()
+        }
+    }
+
+    private fun pickEngine(engine: String) {
+        state.engine = engine
+        prefs.edit().putString("voice_engine", engine).putBoolean("voice_engine_pinned", true).apply()
+    }
+
     /** ElevenLabs /v1/voices 에서 이 계정으로 쓸 수 있는 보이스를 받아 설정 화면에 나열한다. */
     private fun loadVoices() {
         val key = state.elevenKey.trim()
@@ -426,6 +483,55 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         setAgentState("speaking")
         setSpeaking(true)
 
+        when (state.engine) {
+            ENGINE_FISH -> fishSay(clean)
+            ENGINE_ELEVEN -> elevenSay(clean)
+            else -> {
+                state.ttsNote = "기기 기본 TTS"
+                androidTts(clean)
+                setSpeaking(false)
+                state.status = IDLE_TEXT
+            }
+        }
+    }
+
+    /** Fish Audio(s3-pro-free)로 말한다. 실패하면 정확한 사유를 남기고 Android TTS로 이어서 말한다. */
+    private suspend fun fishSay(clean: String) {
+        val key = state.fishKey.trim()
+        if (key.isBlank()) {
+            state.ttsNote = "Fish Audio 키 없음 · Android 기본 음성으로 말해"
+            androidTts(clean)
+            setSpeaking(false)
+            state.status = IDLE_TEXT
+            return
+        }
+
+        val result = withContext(Dispatchers.IO) {
+            FishAudioClient.synthesize(this@MainActivity, key, state.fishVoiceId, clean)
+        }
+        val file = result.file
+        if (file != null) {
+            if (playFile(file)) {
+                state.ttsNote = "Fish Audio ${result.model} · ${result.byteCount / 1024}KB"
+                setSpeaking(false)
+                state.status = IDLE_TEXT
+                return
+            }
+            val note = "Fish Audio 음성 재생 실패 · Android 음성으로 대체"
+            state.ttsNote = note
+            add("안내", note)
+        } else {
+            val note = (result.error ?: "Fish Audio 실패") + " · Android 음성으로 대체"
+            state.ttsNote = note
+            add("안내", note)
+        }
+        androidTts(clean)
+        setSpeaking(false)
+        state.status = IDLE_TEXT
+    }
+
+    /** ElevenLabs로 말한다. 402/404면 이 계정에서 쓸 수 있는 보이스로 자동 전환해 다시 시도한다. */
+    private suspend fun elevenSay(clean: String) {
         val key = state.elevenKey.trim()
         val vid = state.voiceId.trim().ifBlank { ElevenLabsClient.DEFAULT_VOICE_ID }
 
@@ -1018,6 +1124,31 @@ private fun BlackyCharacter(onReady: (WebView?) -> Unit) {
 
 // ---------------------------------------------------------------- 설정
 
+/** 음성 엔진 칩에 쓰는 표시 이름. */
+private fun engineTitle(engine: String): String = when (engine) {
+    ENGINE_FISH -> "Fish Audio (무료 · ${FishAudioClient.MODEL})"
+    ENGINE_ELEVEN -> "ElevenLabs"
+    else -> "기기 기본 TTS"
+}
+
+@Composable
+private fun EngineChip(text: String, picked: Boolean, onClick: () -> Unit) {
+    Surface(
+        color = if (picked) ACCENT.copy(alpha = 0.14f) else CARD_SOFT,
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, if (picked) ACCENT.copy(alpha = 0.6f) else BORDER),
+        modifier = Modifier.clickable { onClick() }
+    ) {
+        Text(
+            text,
+            color = if (picked) ACCENT else TEXT_DIM,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+        )
+    }
+}
+
 @Composable
 private fun SectionLabel(text: String) {
     Text(
@@ -1062,8 +1193,12 @@ private fun SettingsSheet(
     onGeminiKey: (String) -> Unit,
     onElevenKey: (String) -> Unit,
     onVoiceId: (String) -> Unit,
+    onFishKey: (String) -> Unit,
+    onFishVoiceId: (String) -> Unit,
+    onEngine: (String) -> Unit,
     onPersona: (String) -> Unit,
     onTestVoice: () -> Unit,
+    onTestFish: () -> Unit,
     onLoadVoices: () -> Unit,
     onPickVoice: (ElevenLabsClient.Voice) -> Unit,
     onOpenAccessibility: () -> Unit,
@@ -1104,6 +1239,55 @@ private fun SettingsSheet(
 
         SectionLabel("목소리")
         GlassCard {
+            Text("음성 엔진", color = TEXT_MAIN, fontSize = 12.5.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                EngineChip("Fish Audio (무료)", state.engine == ENGINE_FISH) { onEngine(ENGINE_FISH) }
+                EngineChip("ElevenLabs", state.engine == ENGINE_ELEVEN) { onEngine(ENGINE_ELEVEN) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                EngineChip("기기 기본 TTS", state.engine == ENGINE_ANDROID) { onEngine(ENGINE_ANDROID) }
+            }
+            Text(
+                "지금 쓰는 엔진: ${engineTitle(state.engine)}",
+                color = ACCENT.copy(alpha = 0.85f),
+                fontSize = 11.sp
+            )
+
+            OutlinedTextField(
+                value = state.fishKey,
+                onValueChange = onFishKey,
+                label = { Text("Fish Audio API 키") },
+                placeholder = { Text("fish_...", color = TEXT_DIM, fontSize = 12.sp) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors()
+            )
+            OutlinedTextField(
+                value = state.fishVoiceId,
+                onValueChange = onFishVoiceId,
+                label = { Text("Fish Audio 목소리 ID (reference_id)") },
+                placeholder = { Text("비우면 기본 목소리", color = TEXT_DIM, fontSize = 12.sp) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors()
+            )
+            Text(
+                "무료 모델 ${FishAudioClient.MODEL} — 비용 0원(개발자 무료 티어)이고 한국어를 그대로 읽어. " +
+                    "목소리 ID는 fish.audio에서 보이스를 열어 주소의 ID를 복사해 붙여넣으면 돼. " +
+                    "키를 넣으면 Fish Audio가 자동으로 우선 엔진이 돼.",
+                color = TEXT_DIM,
+                fontSize = 11.sp
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                PillButton(text = "Fish Audio 테스트", onClick = onTestFish, enabled = true)
+                PillButton(text = "음성 테스트", onClick = onTestVoice, enabled = true)
+            }
+
             OutlinedTextField(
                 value = state.voiceId,
                 onValueChange = onVoiceId,
@@ -1115,7 +1299,7 @@ private fun SettingsSheet(
                 colors = fieldColors()
             )
             Text(
-                "기본값 ${ElevenLabsClient.DEFAULT_VOICE_ID} (Rachel). 공유 보이스가 402로 막히면 쓸 수 있는 보이스로 자동 전환해.",
+                "ElevenLabs 기본값 ${ElevenLabsClient.DEFAULT_VOICE_ID} (Rachel). 공유 보이스가 402로 막히면 쓸 수 있는 보이스로 자동 전환해.",
                 color = TEXT_DIM,
                 fontSize = 11.sp
             )
@@ -1128,7 +1312,6 @@ private fun SettingsSheet(
                     onClick = onLoadVoices,
                     enabled = !state.voiceLoading
                 )
-                PillButton(text = "음성 테스트", onClick = onTestVoice, enabled = true)
             }
             if (state.voiceNote.isNotBlank()) {
                 Text(state.voiceNote, color = WARN.copy(alpha = 0.9f), fontSize = 11.sp)
@@ -1222,7 +1405,7 @@ private fun SettingsSheet(
 
         Spacer(Modifier.height(16.dp))
         Text(
-            "NEXUS AI · v0.2.2",
+            "NEXUS AI · v0.2.3",
             color = TEXT_DIM.copy(alpha = 0.6f),
             fontSize = 10.sp,
             modifier = Modifier.fillMaxWidth(),
