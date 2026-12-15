@@ -1411,7 +1411,7 @@ private fun SettingsSheet(
 
         Spacer(Modifier.height(16.dp))
         Text(
-            "NEXUS AI · v0.2.3",
+            "NEXUS AI · v0.2.4",
             color = TEXT_DIM.copy(alpha = 0.6f),
             fontSize = 10.sp,
             modifier = Modifier.fillMaxWidth(),

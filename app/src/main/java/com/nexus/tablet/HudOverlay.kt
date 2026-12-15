@@ -25,7 +25,7 @@ import kotlin.math.sin
 /**
  * v0.2.2: AI가 화면을 조작하는 동안 다른 앱 위에 뜨는 HUD.
  *
- *  - 화면 가장자리 네온 글로우(시안 → 인디고)가 숨 쉬듯 명멸하고, 테두리를 따라 빛줄기가 돈다.
+ *  - 화면 가장자리 글로우(실버 → 그레이)가 숨 쉬듯 명멸하고, 테두리를 따라 빛줄기가 돈다. (v0.2.4 회색 톤)
  *  - 상단 중앙에 작은 원형 배지 안의 블래키 얼굴이 눈을 깜박인다.
  *
  * 터치를 가로채지 않도록 FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE 로만 띄운다.
@@ -112,8 +112,11 @@ internal class HudOverlay(private val service: AccessibilityService) {
 
     private inner class HudView : View(service) {
 
-        private val cyan = 0xFF38BDF8.toInt()
-        private val indigo = 0xFF818CF8.toInt()
+        // v0.2.4 — 시안/인디고/바이올렛 대신 세련된 회색·실버 톤.
+        private val silver = 0xFFD1D5DB.toInt()
+        private val ash = 0xFF9CA3AF.toInt()
+        private val graphite = 0xFF6B7280.toInt()
+        private val paper = 0xFFE5E7EB.toInt()
 
         private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val beamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -129,13 +132,13 @@ internal class HudOverlay(private val service: AccessibilityService) {
         private val badgeRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(1.4f)
-            color = Color.argb(150, 0x24, 0x2B, 0x3D)
+            color = Color.argb(150, 0xD1, 0xD5, 0xDB)
         }
         private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(2.0f)
             strokeCap = Paint.Cap.ROUND
-            color = cyan
+            color = paper
         }
         private val facePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             isFilterBitmap = true
@@ -196,14 +199,14 @@ internal class HudOverlay(private val service: AccessibilityService) {
                 floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP
             )
 
-            edgeTop = vertical(0f, band, cyan)
-            edgeBottom = vertical(hf, hf - band, 0xFFA78BFA.toInt())
-            edgeLeft = horizontal(0f, band, cyan)
-            edgeRight = horizontal(wf, wf - band, indigo)
+            edgeTop = vertical(0f, band, silver)
+            edgeBottom = vertical(hf, hf - band, graphite)
+            edgeLeft = horizontal(0f, band, silver)
+            edgeRight = horizontal(wf, wf - band, ash)
 
             sweep = SweepGradient(
                 wf / 2f, hf / 2f,
-                intArrayOf(0x00FFFFFF, 0x0038BDF8, 0xFF38BDF8.toInt(), 0xFF818CF8.toInt(), 0x00A78BFA.toInt(), 0x00FFFFFF),
+                intArrayOf(0x00FFFFFF, 0x00D1D5DB, 0xFFE5E7EB.toInt(), 0xFF9CA3AF.toInt(), 0x006B7280, 0x00FFFFFF),
                 floatArrayOf(0f, 0.04f, 0.10f, 0.16f, 0.22f, 1f)
             )
             beamPaint.shader = sweep
@@ -213,7 +216,7 @@ internal class HudOverlay(private val service: AccessibilityService) {
             val cy = BlackyFace.statusBarHeight(service) + dp(8f) + r
             badgeGlowShader = RadialGradient(
                 cx, cy, r * 2.1f,
-                intArrayOf(0xFF38BDF8.toInt(), Color.TRANSPARENT),
+                intArrayOf(0xFFD1D5DB.toInt(), Color.TRANSPARENT),
                 floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
             )
         }
@@ -264,14 +267,14 @@ internal class HudOverlay(private val service: AccessibilityService) {
 
             badgeGlowShader?.let {
                 badgeGlow.shader = it
-                badgeGlow.alpha = (130 * pulse).toInt().coerceIn(20, 255)
+                badgeGlow.alpha = (96 * pulse).toInt().coerceIn(16, 255)
                 canvas.drawCircle(cx, cy, r * 2.1f, badgeGlow)
             }
 
             canvas.drawCircle(cx, cy, r, badgeFill)
 
             badgeRing.shader = null
-            badgeRing.color = Color.argb((150 * pulse).toInt().coerceIn(60, 255), 0x38, 0xBD, 0xF8)
+            badgeRing.color = Color.argb((170 * pulse).toInt().coerceIn(70, 255), 0xD1, 0xD5, 0xDB)
             canvas.drawCircle(cx, cy, r, badgeRing)
 
             // 도는 진행 아크

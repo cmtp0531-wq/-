@@ -105,7 +105,7 @@ object GeminiClient {
                             "태블릿 조작. action: tap(x,y) swipe(x,y,x2,y2) scroll(direction: up/down/left/right) " +
                                 "type(text, submit=true면 입력 뒤 검색·전송까지) key(name: back/home/recents/enter) " +
                                 "open_app(app: 앱 이름·줄임말·패키지명) open_url(text: 주소) play_youtube(query: 유튜브 검색 결과 열기). " +
-                                "실행 결과에는 기다린 뒤의 최신 화면(screen.items)이 함께 들어 있다."
+                                "실행 결과에는 곧바로 최신 화면(screen.items)이 함께 들어 있다. 화면이 늦게 바뀌어 보일 때만 wait(ms)를 줘서 더 기다린다."
                         )
                         .put(
                             "parameters",

@@ -37,16 +37,16 @@ class NexusAccessibilityService : AccessibilityService() {
         private const val MAX_DEPTH = 60
         private const val QUERY_ALL = "android.permission.QUERY_ALL_PACKAGES"
 
-        /** 행동 뒤 UI가 바뀔 시간. 이만큼 기다린 다음 최신 화면을 결과에 붙인다. */
+        /** 행동 뒤 UI가 바뀔 시간. 이만큼 기다린 다음 최신 화면을 결과에 붙인다. (v0.2.4: 절반 이상 단축) */
         private val ACTION_WAIT = mapOf(
-            "open_app" to 900L,
+            "open_app" to 550L,
             "open_url" to 1000L,
-            "tap" to 550L,
-            "swipe" to 480L,
-            "scroll" to 550L,
-            "key" to 550L,
-            "type" to 350L,
-            "play_youtube" to 1400L
+            "tap" to 220L,
+            "swipe" to 260L,
+            "scroll" to 260L,
+            "key" to 220L,
+            "type" to 180L,
+            "play_youtube" to 850L
         )
 
         private val CHOSUNG = arrayOf(
@@ -198,7 +198,10 @@ class NexusAccessibilityService : AccessibilityService() {
 
     // ---------------------------------------------------------------- 동작
 
-    /** 좌표 탭. 0길이 패스는 제스처가 취소되므로 lineTo(x+1, y+1)로 길이를 준다. */
+    /**
+     * 좌표 탭. 0길이 패스는 제스처가 취소되므로 lineTo(x+1, y+1)로 길이를 준다.
+     * v0.2.4: 커서 애니메이션을 기다리지 않고 곧바로 dispatchGesture — 스트로크 35ms.
+     */
     fun tap(x: Int, y: Int): Boolean {
         val (cx, cy) = clamp(x, y)
         cursor?.show(cx, cy)
@@ -206,7 +209,7 @@ class NexusAccessibilityService : AccessibilityService() {
             moveTo(cx.toFloat(), cy.toFloat())
             lineTo((cx + 1).toFloat(), (cy + 1).toFloat())
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 35L)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
@@ -591,7 +594,7 @@ class NexusAccessibilityService : AccessibilityService() {
         }
 
         if (!includeScreen) return result
-        val wait = args.optLong("wait", ACTION_WAIT[action] ?: 450L).coerceIn(0L, 5000L)
+        val wait = args.optLong("wait", ACTION_WAIT[action] ?: 250L).coerceIn(0L, 5000L)
         val spent = SystemClock.elapsedRealtime() - started
         if (spent < wait) delay(wait - spent)
         result.put("screen", snapshot())
