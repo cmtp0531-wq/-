@@ -140,7 +140,7 @@ internal class HudOverlay(private val service: AccessibilityService) {
         private val facePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             isFilterBitmap = true
             isAntiAlias = true
-            dither = true
+            isDither = true
         }
         private val clipPath = Path()
 
