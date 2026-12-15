@@ -107,6 +107,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var player: MediaPlayer? = null
+    private var playbackDone: CompletableDeferred<Boolean>? = null
     private var recognizer: SpeechRecognizer? = null
     private var emptyTries = 0
     private var seq = 0L
@@ -334,6 +335,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private suspend fun playFile(file: File): Boolean {
         stopPlayback()
         val done = CompletableDeferred<Boolean>()
+        playbackDone = done
         val mp = MediaPlayer()
         player = mp
         return try {
@@ -348,10 +350,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             val played = done.await()
             runCatching { mp.release() }
             if (player === mp) player = null
+            if (playbackDone === done) playbackDone = null
             played
         } catch (e: Exception) {
             runCatching { mp.release() }
             if (player === mp) player = null
+            if (playbackDone === done) playbackDone = null
             false
         }
     }
@@ -378,6 +382,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             override fun onError(utteranceId: String?, errorCode: Int) {
                 if (utteranceId == id) done.complete(Unit)
             }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                if (utteranceId == id) done.complete(Unit)
+            }
         })
         engine.speak(text.take(3500), TextToSpeech.QUEUE_FLUSH, null, id)
         withTimeoutOrNull(120_000L) { done.await() }
@@ -390,6 +398,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun stopPlayback() {
+        val done = playbackDone
+        playbackDone = null
+        if (done != null && !done.isCompleted) done.complete(true)
         val mp = player
         player = null
         if (mp != null) {
