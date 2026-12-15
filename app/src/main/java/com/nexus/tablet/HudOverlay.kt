@@ -17,9 +17,13 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.os.Build
+import android.text.TextPaint
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.os.Handler
+import android.os.Looper
 import kotlin.math.sin
 
 /**
@@ -27,6 +31,8 @@ import kotlin.math.sin
  *
  *  - 화면 가장자리 글로우(실버 → 그레이)가 숨 쉬듯 명멸하고, 테두리를 따라 빛줄기가 돈다. (v0.2.4 회색 톤)
  *  - 상단 중앙에 작은 원형 배지 안의 블래키 얼굴이 눈을 깜박인다.
+ *  - v0.2.4: 배지 아래 다크 알약 칩에 "생각 중…" 같은 현재 단계를 적어, 다른 앱 위에서도
+ *    지금 AI가 무슨 일을 하는지 바로 보이게 한다.
  *
  * 터치를 가로채지 않도록 FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE 로만 띄운다.
  */
@@ -37,9 +43,11 @@ internal class HudOverlay(private val service: AccessibilityService) {
 
     private val wm = service.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     private val view = HudView()
+    private val handler = Handler(Looper.getMainLooper())
     private var attached = false
     private var fade: ValueAnimator? = null
     private var wanted = false
+    private var statusText = ""
 
     private val params = WindowManager.LayoutParams(
         WindowManager.LayoutParams.MATCH_PARENT,
@@ -61,6 +69,8 @@ internal class HudOverlay(private val service: AccessibilityService) {
 
     fun show() {
         wanted = true
+        statusText = ""
+        view.setStatus("")
         if (!attached) {
             val manager = wm ?: return
             view.alpha = 0f
@@ -79,6 +89,14 @@ internal class HudOverlay(private val service: AccessibilityService) {
             addUpdateListener { view.alpha = it.animatedValue as Float }
             start()
         }
+    }
+
+    /** 배지 아래 칩에 지금 단계를 적는다. 어느 스레드에서 불러도 된다. */
+    fun setStatus(text: String) {
+        val clean = text.trim()
+        if (clean == statusText) return
+        statusText = clean
+        handler.post { view.setStatus(clean) }
     }
 
     fun hide() {
@@ -145,6 +163,24 @@ internal class HudOverlay(private val service: AccessibilityService) {
             isAntiAlias = true
             isDither = true
         }
+
+        // v0.2.4: 현재 단계를 적는 다크 반투명 알약 칩
+        private val chipFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xE6111318.toInt()
+        }
+        private val chipBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.0f)
+            color = 0x999CA3AF.toInt()
+        }
+        private val chipText = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFE5E7EB.toInt()
+            textSize = 12f * service.resources.displayMetrics.scaledDensity
+            isAntiAlias = true
+        }
+        private val chipRect = RectF()
+        private var status = ""
         private val clipPath = Path()
 
         private val faceRect = RectF()
@@ -178,6 +214,13 @@ internal class HudOverlay(private val service: AccessibilityService) {
 
         fun stop() {
             running = false
+        }
+
+        /** HUD 칩에 적을 현재 단계. 바뀔 때만 다시 그린다. */
+        fun setStatus(text: String) {
+            if (text == status) return
+            status = text
+            postInvalidate()
         }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -231,6 +274,7 @@ internal class HudOverlay(private val service: AccessibilityService) {
 
             drawEdgeGlow(canvas, w, h, t, pulse)
             drawBadge(canvas, w, now, t, pulse)
+            drawStatusChip(canvas, w)
 
             if (running) postInvalidateOnAnimation()
         }
@@ -323,6 +367,34 @@ internal class HudOverlay(private val service: AccessibilityService) {
                 canvas.drawBitmap(bmp, null, eyeRect, facePaint)
             }
             canvas.restoreToCount(save)
+        }
+
+        // 배지 바로 아래 다크 알약 칩 — 다른 앱 위에서도 지금 단계가 보인다.
+        private fun drawStatusChip(canvas: Canvas, w: Float) {
+            val label = status
+            if (label.isBlank()) return
+            val r = dp(27f)
+            val cy = BlackyFace.statusBarHeight(service) + dp(8f) + r
+            val maxWidth = (w - dp(40f)).coerceAtLeast(dp(120f)).coerceAtMost(dp(360f))
+            val h = dp(26f)
+            val pad = dp(12f)
+            val text = TextUtils.ellipsize(
+                label,
+                chipText,
+                (maxWidth - pad * 2f).coerceAtLeast(dp(40f)),
+                TextUtils.TruncateAt.END
+            ).toString()
+            val tw = chipText.measureText(text)
+            val pw = (tw + pad * 2f).coerceAtMost(maxWidth)
+            val left = w / 2f - pw / 2f
+            val top = cy + r + dp(10f)
+            chipRect.set(left, top, left + pw, top + h)
+            val radius = h / 2f
+            canvas.drawRoundRect(chipRect, radius, radius, chipFill)
+            canvas.drawRoundRect(chipRect, radius, radius, chipBorder)
+            val fm = chipText.fontMetrics
+            val baseline = chipRect.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(text, left + pad, baseline, chipText)
         }
     }
 }

@@ -340,6 +340,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 userText = prompt,
                 onStatus = { text ->
                     scope.launch { state.status = text }
+                    NexusAccessibilityService.instance?.setHudStatus(text)
                 },
                 executor = { name, args -> runTool(name, args) }
             )

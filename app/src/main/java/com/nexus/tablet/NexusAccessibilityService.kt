@@ -196,6 +196,11 @@ class NexusAccessibilityService : AccessibilityService() {
         if (busy) hud?.show() else hud?.hide()
     }
 
+    /** HUD 배지 아래 칩에 지금 단계를 적는다(다른 앱 위에서도 보임). */
+    fun setHudStatus(text: String) {
+        hud?.setStatus(text)
+    }
+
     // ---------------------------------------------------------------- 동작
 
     /**
