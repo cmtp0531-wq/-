@@ -1,6 +1,7 @@
 package com.nexus.tablet
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -8,24 +9,40 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import kotlin.random.Random
 
 /**
- * Gemini 클라이언트 (v0.2.0)
- * - v0.1.1의 3모델 폴백과 타임아웃을 그대로 유지한다.
+ * Gemini 클라이언트 (v0.2.1)
+ * - gemini-2.5-flash-lite는 404로 종료돼서 목록에서 뺐다.
+ * - 요청 전에 /v1beta/models?pageSize=200 으로 이 키에서 generateContent가 되는
+ *   flash 계열 모델을 받아 캐시하고, 받지 못하면 기본 목록과 합쳐 중복 없이 시도한다.
+ * - 503 / 429 / 500 은 곧바로 포기하지 않고 모델을 바꿔 가며 최대 2바퀴(모델 간 1.2~2초 대기) 돈다.
  * - blacky/app.js 와 같은 도구 선언 + functionCall 왕복 에이전트 루프(최대 10라운드).
  */
 object GeminiClient {
 
-    private val MODELS = listOf(
+    /** 키 조회에 실패했을 때 쓰는 기본 목록(순서대로 시도). */
+    private val DEFAULT_MODELS = listOf(
         "gemini-3.5-flash-lite",
-        "gemini-2.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3.6-flash",
         "gemini-3.8-flash"
     )
     private val RETRY_CODES = setOf(503, 429, 500, 404)
     private const val CONNECT_TIMEOUT = 20000
     private const val READ_TIMEOUT = 45000
+    private const val LIST_TIMEOUT = 12000
     private const val MAX_ROUNDS = 10
     private const val MAX_HISTORY = 40
+    private const val MAX_MODELS = 6
+    private const val MAX_LAPS = 2
+    private const val BACKOFF_MIN = 1200L
+    private const val BACKOFF_EXTRA = 800L
+    private const val CACHE_MS = 30 * 60 * 1000L
+
+    /** /v1beta/models 응답을 이 시간 동안 재사용한다. */
+    @Volatile private var liveModels: List<String>? = null
+    @Volatile private var liveModelsAt = 0L
 
     class AgentResult(
         val text: String,
@@ -69,7 +86,7 @@ object GeminiClient {
                         .put("name", "read_screen")
                         .put(
                             "description",
-                            "현재 화면의 글자와 버튼 목록을 좌표와 함께 읽는다. 기기를 조작하기 전에 항상 먼저 부른다."
+                            "현재 화면의 글자와 버튼 목록을 좌표와 함께 읽는다. 앱을 여는 요청이면 open_app을 먼저 쓰고, 그 밖의 조작 전에도 항상 먼저 부른다."
                         )
                         .put("parameters", schema(props(), emptyList()))
                 )
@@ -243,38 +260,137 @@ object GeminiClient {
         return false
     }
 
+    // ------------------------------------------------------------------ 모델 목록
+
+    /**
+     * 이 키로 실제 generateContent가 되는 flash 계열 모델을 돌려준다.
+     * 조회 결과는 CACHE_MS 동안 재사용하고, 실패하면 기본 목록만 쓴다.
+     */
+    private fun resolveModels(apiKey: String, force: Boolean = false): List<String> {
+        val now = System.currentTimeMillis()
+        val cached = liveModels
+        if (force || cached == null || now - liveModelsAt > CACHE_MS) {
+            val fetched = fetchModels(apiKey)
+            if (fetched.isNotEmpty()) {
+                liveModels = fetched
+                liveModelsAt = now
+            }
+        }
+        val merged = ArrayList<String>()
+        for (m in (liveModels ?: emptyList())) if (!merged.contains(m)) merged.add(m)
+        for (m in DEFAULT_MODELS) if (!merged.contains(m)) merged.add(m)
+        return merged.take(MAX_MODELS)
+    }
+
+    /** 404가 난 모델은 캐시에서 빼서 다음 요청부터 건너뛴다. */
+    private fun dropModel(model: String) {
+        val current = liveModels ?: return
+        if (!current.contains(model)) return
+        liveModels = current.filter { it != model }
+        liveModelsAt = System.currentTimeMillis()
+    }
+
+    private fun fetchModels(apiKey: String): List<String> {
+        var connection: HttpURLConnection? = null
+        return try {
+            val endpoint = URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200")
+            connection = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = LIST_TIMEOUT
+                readTimeout = LIST_TIMEOUT
+                setRequestProperty("x-goog-api-key", apiKey)
+            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val raw = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code !in 200..299) {
+                emptyList()
+            } else {
+                val models = JSONObject(raw).optJSONArray("models") ?: JSONArray()
+                val out = ArrayList<String>()
+                for (i in 0 until models.length()) {
+                    val item = models.optJSONObject(i) ?: continue
+                    var name = item.optString("name")
+                    if (name.startsWith("models/")) name = name.removePrefix("models/")
+                    if (!name.startsWith("gemini") || !name.contains("flash")) continue
+                    if (name.contains("embedding") || name.contains("image") || name.contains("tts")) continue
+                    val methods = item.optJSONArray("supportedGenerationMethods") ?: JSONArray()
+                    var canGenerate = false
+                    for (j in 0 until methods.length()) {
+                        if (methods.optString(j) == "generateContent") {
+                            canGenerate = true
+                            break
+                        }
+                    }
+                    if (!canGenerate) continue
+                    if (!out.contains(name)) out.add(name)
+                }
+                // lite를 먼저, 그다음 버전 이름 오름차순 — 기본 목록과 같은 결
+                out.sortedWith(compareBy({ if (it.contains("lite")) 0 else 1 }, { it }))
+            }
+        } catch (e: Exception) {
+            emptyList()
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
     // ------------------------------------------------------------------ HTTP
 
     private suspend fun callWithFallback(apiKey: String, body: JSONObject): Attempt =
         withContext(Dispatchers.IO) {
+            var models = resolveModels(apiKey)
+            if (models.isEmpty()) models = DEFAULT_MODELS
+
             val failures = ArrayList<String>()
             var lastCode = 0
             var lastModel = ""
-            for (model in MODELS) {
-                val attempt = callModel(apiKey, model, body)
-                if (attempt.ok) return@withContext attempt
-                lastModel = model
-                if (attempt.code > 0) lastCode = attempt.code
-                failures.add("$model → ${attempt.reason}")
-                if (!attempt.retryable) {
-                    // 키나 요청 자체가 잘못된 경우는 다른 모델로 넘어가도 같다.
-                    return@withContext Attempt(
-                        false,
-                        null,
-                        model,
-                        attempt.code,
-                        "Gemini 오류 (${attempt.code}): ${attempt.reason}\n($model)",
-                        false
-                    )
+            var lastReason = ""
+            var refreshed = false
+            var lap = 0
+
+            while (lap < MAX_LAPS) {
+                for ((index, model) in models.withIndex()) {
+                    lastModel = model
+                    val attempt = callModel(apiKey, model, body)
+                    if (attempt.ok) return@withContext attempt
+                    if (attempt.code > 0) lastCode = attempt.code
+                    lastReason = attempt.reason
+                    failures.add("$model → ${attempt.reason}")
+                    if (!attempt.retryable) {
+                        // 키나 요청 자체가 잘못된 경우는 다른 모델로 넘어가도 같다.
+                        return@withContext Attempt(
+                            false,
+                            null,
+                            model,
+                            attempt.code,
+                            "Gemini 오류 (${attempt.code}): ${attempt.reason}\n($model)",
+                            false
+                        )
+                    }
+                    if (attempt.code == 404) dropModel(model)
+                    val isLast = lap == MAX_LAPS - 1 && index == models.lastIndex
+                    if (!isLast) {
+                        delay(BACKOFF_MIN + Random.nextLong(BACKOFF_EXTRA))
+                    }
+                }
+                lap++
+                // 첫 바퀴가 모델 없음(404)으로 끝났으면 실제 목록을 한 번 새로 받는다.
+                if (lap < MAX_LAPS && lastCode == 404 && !refreshed) {
+                    refreshed = true
+                    val updated = resolveModels(apiKey, force = true)
+                    if (updated.isNotEmpty()) models = updated
                 }
             }
+
             val head = if (lastCode > 0) "Gemini 오류 ($lastCode)" else "Gemini 오류"
             Attempt(
                 false,
                 null,
                 lastModel,
                 0,
-                "$head: 모델 ${MODELS.size}개 모두 실패\n" + failures.joinToString("\n") { "· $it" },
+                "$head: 모델 ${models.size}개 × ${MAX_LAPS}바퀴 모두 실패 (마지막: $lastReason)\n" +
+                    failures.distinct().joinToString("\n") { "· $it" },
                 false
             )
         }

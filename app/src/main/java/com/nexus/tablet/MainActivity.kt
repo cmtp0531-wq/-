@@ -94,7 +94,10 @@ class UiState {
     var busy by mutableStateOf(false)
     var showSettings by mutableStateOf(false)
     var accessibilityOn by mutableStateOf(false)
+    var voiceLoading by mutableStateOf(false)
+    var voiceNote by mutableStateOf("")
     val messages = mutableStateListOf<ChatMessage>()
+    val voices = mutableStateListOf<ElevenLabsClient.Voice>()
 }
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
@@ -134,7 +137,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         state.persona = prefs.getString("persona", DEFAULT_PERSONA).orEmpty().ifBlank { DEFAULT_PERSONA }
         state.accessibilityOn = NexusAccessibilityService.instance != null
 
-        add("NEXUS", "NEXUS v0.2.0이야. 마이크를 누르면 연속 대화, 아래에 입력하면 글로 대화해. 화면 제어를 켜면 앱을 직접 조작할 수 있어.")
+        add("NEXUS", "NEXUS v0.2.1이야. 마이크를 누르면 연속 대화, 아래에 입력하면 글로 대화해. 화면 제어를 켜면 앱을 직접 조작할 수 있어.")
 
         tts = TextToSpeech(this, this)
 
@@ -148,6 +151,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         onVoiceId = { v -> state.voiceId = v; prefs.edit().putString("voice_id", v).apply() },
                         onPersona = { v -> state.persona = v; prefs.edit().putString("persona", v).apply() },
                         onTestVoice = { testVoice() },
+                        onLoadVoices = { loadVoices() },
+                        onPickVoice = { v -> pickVoice(v) },
                         onOpenAccessibility = { openAccessibilitySettings() },
                         onClose = { state.showSettings = false; state.accessibilityOn = NexusAccessibilityService.instance != null }
                     )
@@ -250,7 +255,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val persona = state.persona.trim().ifBlank { DEFAULT_PERSONA }
         return "너는 NEXUS다. 사용자의 개인 AI 비서이고 한국어로 답한다. " +
             "답은 음성으로 읽히므로 마크다운 기호와 이모지 없이 짧게 말한다.\n" +
-            "기기 조작 규칙: 조작 전에 read_screen으로 화면을 확인하고 좌표는 그 결과의 값만 쓴다. " +
+            "기기 조작 규칙: 특정 앱을 열어달라는 요청이면 read_screen보다 먼저 " +
+            "device_action(action='open_app', app='...')으로 앱을 열고 그다음 화면을 읽어라. " +
+            "그 밖의 조작 전에는 read_screen으로 화면을 확인하고 좌표는 그 결과의 값만 쓴다. " +
             "동작 뒤에는 다시 확인한다. 결제, 삭제, 전송처럼 되돌리기 어려운 동작은 실행 전에 사용자에게 먼저 묻는다. " +
             "도구가 오류를 돌려주면 실행했다고 말하지 말고 사유를 짧게 알린다.\n" +
             "성격: $persona"
@@ -295,6 +302,31 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         scope.launch { say("안녕. NEXUS야. 이 목소리 어때?") }
     }
 
+    /** ElevenLabs /v1/voices 에서 이 계정으로 쓸 수 있는 보이스를 받아 설정 화면에 나열한다. */
+    private fun loadVoices() {
+        val key = state.elevenKey.trim()
+        if (key.isBlank()) {
+            state.voiceNote = "ElevenLabs API 키를 먼저 넣어 줘."
+            return
+        }
+        if (state.voiceLoading) return
+        state.voiceLoading = true
+        state.voiceNote = "불러오는 중…"
+        scope.launch {
+            val listed = withContext(Dispatchers.IO) { ElevenLabsClient.fetchAvailableVoices(key) }
+            state.voiceLoading = false
+            state.voices.clear()
+            state.voices.addAll(listed.voices)
+            state.voiceNote = listed.error ?: "내 계정에서 쓸 수 있는 보이스 ${listed.voices.size}개야. 하나를 눌러 골라."
+        }
+    }
+
+    private fun pickVoice(voice: ElevenLabsClient.Voice) {
+        state.voiceId = voice.id
+        prefs.edit().putString("voice_id", voice.id).apply()
+        state.voiceNote = "'${voice.name}'로 바꿨어. 음성 테스트를 눌러 확인해 봐."
+    }
+
     private suspend fun say(text: String) {
         val clean = cleanForSpeech(text)
         if (clean.isBlank()) return
@@ -310,8 +342,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             return
         }
 
+        var autoVoice: ElevenLabsClient.Voice? = null
         val result = withContext(Dispatchers.IO) {
-            ElevenLabsClient.synthesize(this@MainActivity, key, vid, clean)
+            ElevenLabsClient.synthesize(this@MainActivity, key, vid, clean, onVoiceSwitch = { picked ->
+                autoVoice = picked
+            })
+        }
+        autoVoice?.let { picked ->
+            state.voiceId = picked.id
+            prefs.edit().putString("voice_id", picked.id).apply()
+            add("안내", "이 보이스는 내 계정에서 막혀서 '${picked.name}'로 자동 전환해 저장했어. (${picked.id})")
         }
         val file = result.file
         if (file != null) {
@@ -550,7 +590,7 @@ private fun ChatScreen(
             Column(Modifier.weight(1f)) {
                 Text("NEXUS AI", style = MaterialTheme.typography.headlineMedium, color = ACCENT)
                 Text(
-                    "PERSONAL TABLET AGENT · v0.2.0",
+                    "PERSONAL TABLET AGENT · v0.2.1",
                     color = Color.Gray,
                     style = MaterialTheme.typography.labelSmall
                 )
@@ -639,6 +679,8 @@ private fun SettingsScreen(
     onVoiceId: (String) -> Unit,
     onPersona: (String) -> Unit,
     onTestVoice: () -> Unit,
+    onLoadVoices: () -> Unit,
+    onPickVoice: (ElevenLabsClient.Voice) -> Unit,
     onOpenAccessibility: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -676,11 +718,64 @@ private fun SettingsScreen(
             singleLine = true
         )
         Text(
-            "기본값 ${ElevenLabsClient.DEFAULT_VOICE_ID} (Warren · 무료 플랜에서 바로 됨). " +
-                "eleven_flash_v2_5로 먼저 시도하고 실패하면 eleven_multilingual_v2로 다시 시도해.",
+            "기본값 ${ElevenLabsClient.DEFAULT_VOICE_ID} (Rachel · 계정에 들어 있는 기본 보이스). " +
+                "공유 라이브러리 보이스(Warren 등)는 무료 계정에서 402가 나면 자동으로 쓸 수 있는 보이스로 바뀌어.",
             color = Color.Gray,
             style = MaterialTheme.typography.labelSmall
         )
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(onClick = onLoadVoices, enabled = !state.voiceLoading) {
+                Text(if (state.voiceLoading) "불러오는 중…" else "내 허용 보이스 불러오기")
+            }
+            if (state.voices.isNotEmpty()) {
+                Text(
+                    "${state.voices.size}개 · 눌러서 선택",
+                    color = Color.Gray,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+        }
+        if (state.voiceNote.isNotBlank()) {
+            Text(state.voiceNote, color = WARN, style = MaterialTheme.typography.labelSmall)
+        }
+
+        for (voice in state.voices) {
+            val picked = voice.id == state.voiceId
+            Surface(
+                color = if (picked) USER_BUBBLE else Color(0xFF101A1F),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (picked) "${voice.name} · 사용 중" else voice.name,
+                            color = if (picked) ACCENT else Color.White,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            listOfNotNull(
+                                voice.category.ifBlank { null },
+                                voice.labels.ifBlank { null },
+                                voice.id
+                            ).joinToString(" · "),
+                            color = Color.Gray,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    if (!picked) {
+                        TextButton(onClick = { onPickVoice(voice) }) { Text("사용") }
+                    }
+                }
+            }
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onTestVoice) { Text("음성 테스트") }
