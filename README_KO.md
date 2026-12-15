@@ -1,4 +1,11 @@
-# NEXUS AI Android — v0.1.0
+# NEXUS AI Android — v0.1.1
+
+## v0.1.1 변경점
+- Gemini 모델 자동 폴백: `gemini-3.5-flash-lite` → `gemini-2.5-flash-lite` → `gemini-3.8-flash`
+- 응답 코드 `503`·`429`·`500`·`404` 또는 타임아웃·연결 오류일 때 다음 모델로 자동 재시도
+- 접속 20초 / 응답 45초 타임아웃, API 키 앞뒤 공백 제거
+- 모든 모델이 실패하면 모델별 실패 사유를 한 번에 표시
+- versionCode 2 (0.1.0 위에 업데이트 설치용)
 
 ## 현재 포함된 기능
 - Jetpack Compose 기반 태블릿 UI
