@@ -441,8 +441,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val wasBlank = state.fishKey.isBlank()
         state.fishKey = value
         prefs.edit().putString("fish_key", value).apply()
-        if (!prefs.getBoolean("voice_engine_pinned", false)) {
-            state.engine = if (wasBlank && value.isNotBlank()) ENGINE_FISH else autoEngine()
+        if (wasBlank && value.isNotBlank()) {
+            // 키를 새로 넣으면 엔진도 Fish Audio로 맞춘다. 칩으로 골라 둔 엔진이 있으면 그것도 Fish Audio로 바꿔 둔다.
+            state.engine = ENGINE_FISH
+            if (prefs.getBoolean("voice_engine_pinned", false)) {
+                prefs.edit().putString("voice_engine", ENGINE_FISH).apply()
+            }
+        } else if (!prefs.getBoolean("voice_engine_pinned", false)) {
+            state.engine = autoEngine()
         }
     }
 
