@@ -741,11 +741,14 @@ private fun ChatScreen(
             Modifier
                 .fillMaxWidth()
                 .weight(charWeight)
-                .pointerInput(Unit) {
-                    detectTapGestures { onToggleConv() }
-                }
         ) {
             BlackyCharacter(onReady = onBlackyReady)
+            // WebView가 터치를 먹으므로, 탭은 위에 덮은 투명 레이어에서 받는다.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) { detectTapGestures { onToggleConv() } }
+            )
             if (!state.accessibilityOn) {
                 Surface(
                     color = Color(0xCC1A1206),
