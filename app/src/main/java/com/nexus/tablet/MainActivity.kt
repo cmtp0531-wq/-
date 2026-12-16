@@ -120,9 +120,11 @@ private const val ENGINE_FISH = "fish"
 private const val ENGINE_ELEVEN = "eleven"
 private const val ENGINE_ANDROID = "android"
 
-// v0.2.5 AI 엔진 2종 — 설정에 저장되는 값
+// v0.2.6 AI 엔진 4종 — 설정에 저장되는 값
 private const val AI_GEMINI = "gemini"
 private const val AI_GROQ = "groq"
+private const val AI_NVIDIA = "nvidia"
+private const val AI_OPENROUTER = "openrouter"
 
 private val PERSONA_PRESETS = listOf(
     "자비스" to "정중하고 간결한 집사 말투. 존댓말을 쓰고 군더더기 없이 답한다.",
@@ -143,10 +145,14 @@ class UiState {
     /** 지금 쓰는 음성 엔진: fish / eleven / android */
     var engine by mutableStateOf(ENGINE_ANDROID)
 
-    /** 지금 쓰는 AI 엔진: gemini / groq */
+    /** 지금 쓰는 AI 엔진: gemini / groq / nvidia / openrouter */
     var aiEngine by mutableStateOf(AI_GEMINI)
     var groqKey by mutableStateOf("")
     var groqModel by mutableStateOf(GroqClient.DEFAULT_MODEL)
+    var nvidiaKey by mutableStateOf("")
+    var nvidiaModel by mutableStateOf(NvidiaClient.DEFAULT_MODEL)
+    var openrouterKey by mutableStateOf("")
+    var openrouterModel by mutableStateOf(OpenRouterClient.DEFAULT_MODEL)
     var persona by mutableStateOf(DEFAULT_PERSONA)
     var status by mutableStateOf(IDLE_TEXT)
     var ttsNote by mutableStateOf("")
@@ -168,6 +174,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val state = UiState()
     private val history = mutableListOf<JSONObject>()
     private val groqHistory = mutableListOf<JSONObject>()
+    private val nvidiaHistory = mutableListOf<JSONObject>()
+    private val openRouterHistory = mutableListOf<JSONObject>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var prefs: SharedPreferences
 
@@ -206,8 +214,19 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         state.groqKey = prefs.getString("groq_key", "").orEmpty()
         state.groqModel = prefs.getString("groq_model", GroqClient.DEFAULT_MODEL).orEmpty()
             .ifBlank { GroqClient.DEFAULT_MODEL }
+        state.nvidiaKey = prefs.getString("nvidia_key", "").orEmpty()
+        state.nvidiaModel = prefs.getString("nvidia_model", NvidiaClient.DEFAULT_MODEL).orEmpty()
+            .ifBlank { NvidiaClient.DEFAULT_MODEL }
+        state.openrouterKey = prefs.getString("openrouter_key", "").orEmpty()
+        state.openrouterModel = prefs.getString("openrouter_model", OpenRouterClient.DEFAULT_MODEL).orEmpty()
+            .ifBlank { OpenRouterClient.DEFAULT_MODEL }
         state.aiEngine = prefs.getString("ai_engine", "").orEmpty().ifBlank {
-            if (state.groqKey.isNotBlank()) AI_GROQ else AI_GEMINI
+            when {
+                state.groqKey.isNotBlank() -> AI_GROQ
+                state.nvidiaKey.isNotBlank() -> AI_NVIDIA
+                state.openrouterKey.isNotBlank() -> AI_OPENROUTER
+                else -> AI_GEMINI
+            }
         }
         state.persona = prefs.getString("persona", DEFAULT_PERSONA).orEmpty().ifBlank { DEFAULT_PERSONA }
         state.accessibilityOn = NexusAccessibilityService.instance != null
@@ -220,14 +239,21 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     SettingsSheet(
                         state = state,
                         onGeminiKey = { v -> state.geminiKey = v; prefs.edit().putString("gemini_key", v).apply() },
-                        onAiEngine = { e ->
-                            state.aiEngine = e
-                            prefs.edit().putString("ai_engine", e).apply()
-                        },
+                        onAiEngine = { e -> selectAiEngine(e) },
                         onGroqKey = { v -> setGroqKey(v) },
                         onGroqModel = { v ->
                             state.groqModel = v
                             prefs.edit().putString("groq_model", v).apply()
+                        },
+                        onNvidiaKey = { v -> setNvidiaKey(v) },
+                        onNvidiaModel = { v ->
+                            state.nvidiaModel = v
+                            prefs.edit().putString("nvidia_model", v).apply()
+                        },
+                        onOpenRouterKey = { v -> setOpenRouterKey(v) },
+                        onOpenRouterModel = { v ->
+                            state.openrouterModel = v
+                            prefs.edit().putString("openrouter_model", v).apply()
                         },
                         onElevenKey = { v -> state.elevenKey = v; prefs.edit().putString("eleven_key", v).apply() },
                         onVoiceId = { v -> state.voiceId = v; prefs.edit().putString("voice_id", v).apply() },
@@ -322,6 +348,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         state.messages.clear()
         history.clear()
         groqHistory.clear()
+        nvidiaHistory.clear()
+        openRouterHistory.clear()
         state.status = IDLE_TEXT
     }
 
@@ -333,7 +361,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         state.status = "생각 중…"
         setAgentState("thinking")
         scope.launch {
-            // v0.2.5: 서버 왕복 없이 바로 되는 명령은 로컬 직통(LocalFastPath)이 먼저 처리한다.
+            // v0.2.6: 서버 왕복 없이 바로 되는 명령은 AI 엔진 종류와 무관하게 로컬 직통(LocalFastPath)이 먼저 처리한다.
             val service = NexusAccessibilityService.instance
             val fast = if (service != null) {
                 try {
@@ -382,13 +410,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private suspend fun ask(prompt: String): String =
-        if (state.aiEngine == AI_GROQ) askGroq(prompt) else askGemini(prompt)
+    private suspend fun ask(prompt: String): String = when (state.aiEngine) {
+        AI_GROQ -> askOpenAi(GroqClient.SPEC, state.groqKey, state.groqModel, groqHistory, prompt)
+        AI_NVIDIA -> askOpenAi(NvidiaClient.SPEC, state.nvidiaKey, state.nvidiaModel, nvidiaHistory, prompt)
+        AI_OPENROUTER -> askOpenAi(OpenRouterClient.SPEC, state.openrouterKey, state.openrouterModel, openRouterHistory, prompt)
+        else -> askGemini(prompt)
+    }
 
     private suspend fun askGemini(prompt: String): String {
         val key = state.geminiKey.trim()
         if (key.isBlank()) {
-            return "설정에서 Gemini API 키를 먼저 넣어 줘. (또는 AI 엔진을 Groq으로 바꿔도 돼.)"
+            return "설정에서 Gemini API 키를 먼저 넣어 줘. (또는 AI 엔진을 Groq·NVIDIA·OpenRouter로 바꿔도 돼.)"
         }
         val service = NexusAccessibilityService.instance
         service?.setAgentBusy(true)
@@ -413,26 +445,35 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         return result.text
     }
 
-    /** v0.2.5: Groq 초고속 엔진으로 실행한다. 도구는 OpenAI function 9종(read_screen, tap, swipe, scroll, type, key, open_app, open_url, play_youtube). */
-    private suspend fun askGroq(prompt: String): String {
-        val key = state.groqKey.trim()
-        if (key.isBlank()) {
-            return "설정에서 Groq API 키를 먼저 넣어 줘."
+    /**
+     * v0.2.6: Groq·NVIDIA NIM·OpenRouter는 같은 OpenAI 호환 루프를 쓴다.
+     * 엔진별로 키·모델·히스토리만 골라 넘기면 도구 9종(read_screen, tap, swipe, scroll, type, key, open_app, open_url, play_youtube)이 그대로 동작한다.
+     */
+    private suspend fun askOpenAi(
+        spec: OpenAiEngineSpec,
+        key: String,
+        model: String,
+        history: MutableList<JSONObject>,
+        prompt: String
+    ): String {
+        if (key.trim().isBlank()) {
+            return "설정에서 ${spec.label} API 키를 먼저 넣어 줘."
         }
         val service = NexusAccessibilityService.instance
         service?.setAgentBusy(true)
         val result = try {
-            GroqClient.runAgent(
+            OpenAiCompatibleClient.runAgent(
+                spec = spec,
                 apiKey = key,
-                systemPrompt = buildGroqSystemPrompt(),
-                model = state.groqModel.trim().ifBlank { GroqClient.DEFAULT_MODEL },
-                history = groqHistory,
+                systemPrompt = buildOpenAiSystemPrompt(),
+                model = model.trim().ifBlank { spec.defaultModel },
+                history = history,
                 userText = prompt,
                 onStatus = { text ->
                     scope.launch { state.status = text }
                     NexusAccessibilityService.instance?.setHudStatus(text)
                 },
-                executor = { name, args -> runGroqTool(name, args) }
+                executor = { name, args -> runOpenAiTool(name, args) }
             )
         } catch (e: Exception) {
             service?.setAgentBusy(false)
@@ -443,7 +484,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         return result.text
     }
 
-    private fun buildGroqSystemPrompt(): String {
+    private fun buildOpenAiSystemPrompt(): String {
         val persona = state.persona.trim().ifBlank { DEFAULT_PERSONA }
         return "너는 NEXUS다. 사용자의 개인 AI 비서이고 한국어로 답한다. " +
             "답은 음성으로 읽히므로 마크다운 기호와 이모지 없이 짧게 말한다.\n" +
@@ -460,8 +501,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             "성격: $persona"
     }
 
-    /** Groq의 평면 도구 이름을 기존 접근성 서비스 동작으로 옮긴다. */
-    private suspend fun runGroqTool(name: String, args: JSONObject): JSONObject =
+    /** OpenAI 호환 엔진의 평면 도구 이름을 기존 접근성 서비스 동작으로 옮긴다. */
+    private suspend fun runOpenAiTool(name: String, args: JSONObject): JSONObject =
         withContext(Dispatchers.Main) {
             val service = NexusAccessibilityService.instance
             when (name) {
@@ -579,15 +620,34 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    /** AI 엔진 칩으로 엔진을 직접 고른다. */
+    private fun selectAiEngine(engine: String) {
+        state.aiEngine = engine
+        prefs.edit().putString("ai_engine", engine).apply()
+    }
+
     /** Groq API 키를 처음 넣으면(비어 있다가 값이 들어오면) AI 엔진도 Groq으로 자동 선택한다. */
     private fun setGroqKey(value: String) {
         val wasBlank = state.groqKey.isBlank()
         state.groqKey = value
         prefs.edit().putString("groq_key", value).apply()
-        if (wasBlank && value.isNotBlank()) {
-            state.aiEngine = AI_GROQ
-            prefs.edit().putString("ai_engine", AI_GROQ).apply()
-        }
+        if (wasBlank && value.isNotBlank()) selectAiEngine(AI_GROQ)
+    }
+
+    /** v0.2.6: NVIDIA NIM 키를 처음 넣으면 AI 엔진도 NVIDIA로 자동 선택한다. */
+    private fun setNvidiaKey(value: String) {
+        val wasBlank = state.nvidiaKey.isBlank()
+        state.nvidiaKey = value
+        prefs.edit().putString("nvidia_key", value).apply()
+        if (wasBlank && value.isNotBlank()) selectAiEngine(AI_NVIDIA)
+    }
+
+    /** v0.2.6: OpenRouter 키를 처음 넣으면 AI 엔진도 OpenRouter로 자동 선택한다. */
+    private fun setOpenRouterKey(value: String) {
+        val wasBlank = state.openrouterKey.isBlank()
+        state.openrouterKey = value
+        prefs.edit().putString("openrouter_key", value).apply()
+        if (wasBlank && value.isNotBlank()) selectAiEngine(AI_OPENROUTER)
     }
 
     private fun pickEngine(engine: String) {
@@ -1275,6 +1335,14 @@ private fun engineTitle(engine: String): String = when (engine) {
     else -> "기기 기본 TTS"
 }
 
+/** v0.2.6 AI 엔진 칩에 쓰는 표시 이름. */
+private fun aiEngineTitle(engine: String): String = when (engine) {
+    AI_GROQ -> "Groq (초고속)"
+    AI_NVIDIA -> "NVIDIA NIM (무료)"
+    AI_OPENROUTER -> "OpenRouter (무료)"
+    else -> "Gemini"
+}
+
 @Composable
 private fun EngineChip(text: String, picked: Boolean, onClick: () -> Unit) {
     Surface(
@@ -1338,6 +1406,10 @@ private fun SettingsSheet(
     onAiEngine: (String) -> Unit,
     onGroqKey: (String) -> Unit,
     onGroqModel: (String) -> Unit,
+    onNvidiaKey: (String) -> Unit,
+    onNvidiaModel: (String) -> Unit,
+    onOpenRouterKey: (String) -> Unit,
+    onOpenRouterModel: (String) -> Unit,
     onElevenKey: (String) -> Unit,
     onVoiceId: (String) -> Unit,
     onFishKey: (String) -> Unit,
@@ -1368,8 +1440,12 @@ private fun SettingsSheet(
                 EngineChip("Gemini", state.aiEngine == AI_GEMINI) { onAiEngine(AI_GEMINI) }
                 EngineChip("Groq (초고속)", state.aiEngine == AI_GROQ) { onAiEngine(AI_GROQ) }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                EngineChip("NVIDIA (무료)", state.aiEngine == AI_NVIDIA) { onAiEngine(AI_NVIDIA) }
+                EngineChip("OpenRouter (무료)", state.aiEngine == AI_OPENROUTER) { onAiEngine(AI_OPENROUTER) }
+            }
             Text(
-                "지금 쓰는 AI 엔진: ${if (state.aiEngine == AI_GROQ) "Groq (초고속)" else "Gemini"}",
+                "지금 쓰는 AI 엔진: ${aiEngineTitle(state.aiEngine)}",
                 color = ACCENT.copy(alpha = 0.85f),
                 fontSize = 11.sp
             )
@@ -1397,6 +1473,60 @@ private fun SettingsSheet(
                 "기본 모델 ${GroqClient.DEFAULT_MODEL} — Groq 무료 티어 대표 초고속 모델(30 RPM, 1,000 RPD, 8K TPM). " +
                     "404/429가 나면 qwen/qwen3.8-27b → openai/gpt-oss-120b 순으로 자동 폴백해. " +
                     "Groq API 키를 처음 넣으면 엔진이 Groq으로 자동 선택돼.",
+                color = TEXT_DIM,
+                fontSize = 11.sp
+            )
+            OutlinedTextField(
+                value = state.nvidiaKey,
+                onValueChange = onNvidiaKey,
+                label = { Text("NVIDIA NIM API 키") },
+                placeholder = { Text("nvapi-...", color = TEXT_DIM, fontSize = 12.sp) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors()
+            )
+            OutlinedTextField(
+                value = state.nvidiaModel,
+                onValueChange = onNvidiaModel,
+                label = { Text("NVIDIA 모델") },
+                placeholder = { Text(NvidiaClient.DEFAULT_MODEL, color = TEXT_DIM, fontSize = 12.sp) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors()
+            )
+            Text(
+                "기본 모델 ${NvidiaClient.DEFAULT_MODEL} — NVIDIA NIM 무료 티어(분당 40회 안팎), 도구 호출(9종)까지 그대로 돌아. " +
+                    "404/429/500/503이 나면 ${NvidiaClient.FALLBACK_MODELS.drop(1).joinToString(" → ")} 순으로 자동 폴백해. " +
+                    "키(nvapi-...)를 처음 넣으면 엔진이 NVIDIA로 자동 선택돼.",
+                color = TEXT_DIM,
+                fontSize = 11.sp
+            )
+            OutlinedTextField(
+                value = state.openrouterKey,
+                onValueChange = onOpenRouterKey,
+                label = { Text("OpenRouter API 키") },
+                placeholder = { Text("sk-or-v1-...", color = TEXT_DIM, fontSize = 12.sp) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors()
+            )
+            OutlinedTextField(
+                value = state.openrouterModel,
+                onValueChange = onOpenRouterModel,
+                label = { Text("OpenRouter 모델") },
+                placeholder = { Text(OpenRouterClient.DEFAULT_MODEL, color = TEXT_DIM, fontSize = 12.sp) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors()
+            )
+            Text(
+                "기본 모델 ${OpenRouterClient.DEFAULT_MODEL} — OpenRouter 무료 모델은 분당 20회·하루 50회까지(10달러 이상 충전하면 1,000회). " +
+                    "404/429/503이 나면 ${OpenRouterClient.FALLBACK_MODELS.drop(1).joinToString(" → ")} 순으로 자동 폴백해. " +
+                    "키(sk-or-v1-...)를 처음 넣으면 엔진이 OpenRouter로 자동 선택돼.",
                 color = TEXT_DIM,
                 fontSize = 11.sp
             )
@@ -1592,7 +1722,7 @@ private fun SettingsSheet(
 
         Spacer(Modifier.height(16.dp))
         Text(
-            "NEXUS AI · v0.2.5",
+            "NEXUS AI · v0.2.6",
             color = TEXT_DIM.copy(alpha = 0.6f),
             fontSize = 10.sp,
             modifier = Modifier.fillMaxWidth(),
