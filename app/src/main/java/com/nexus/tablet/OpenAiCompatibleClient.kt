@@ -163,10 +163,18 @@ object OpenAiCompatibleClient {
         )
         .put(
             fn(
-                "set_wallpaper",
-                "배경화면을 바꾼다. query에 원하는 이미지 키워드(예: 귀여운 고양이, 바다, 우주, 벚꽃)를 넣으면 무료 이미지 검색으로 받아 WallpaperManager로 바로 설정한다.",
-                JSONObject().put("query", p("string")),
-                listOf("query")
+                "tap_text",
+                "화면에 보이는 글자(text 또는 설명)로 찾아 누른다. 픽셀 좌표 tap보다 정확하다.",
+                JSONObject().put("text", p("string")),
+                listOf("text")
+            )
+        )
+        .put(
+            fn(
+                "look_screen",
+                "지금 화면을 이미지로 직접 본다. 글자(screen.items)만으로 알 수 없을 때만 드물게 쓴다 — 아이콘만 있는 버튼, 영상 썸네일, 이미지 안의 내용.",
+                JSONObject(),
+                emptyList()
             )
         )
 
@@ -180,6 +188,8 @@ object OpenAiCompatibleClient {
         history: MutableList<JSONObject>,
         userText: String,
         onStatus: (String) -> Unit = {},
+        /** v0.2.9 look_screen용 캡처 공급자. 실패·미지원이면 null을 돌려준다. */
+        capture: (suspend () -> String?)? = null,
         executor: suspend (String, JSONObject) -> JSONObject
     ): AgentResult {
         val key = apiKey.trim()
@@ -242,10 +252,28 @@ object OpenAiCompatibleClient {
                     }
                     notes.add(describeCall(name, args))
                     onStatus(statusFor(name, args))
-                    val result = try {
-                        executor(name, args)
-                    } catch (e: Exception) {
-                        JSONObject().put("error", e.message ?: "도구 실행 실패")
+                    var imageBase64: String? = null
+                    val result = if (name == "look_screen") {
+                        imageBase64 = try {
+                            capture?.invoke()
+                        } catch (e: Exception) {
+                            null
+                        }
+                        if (imageBase64.isNullOrBlank()) {
+                            JSONObject().put(
+                                "error",
+                                "화면 캡처를 하지 못했어(미지원 기기이거나 보안 화면). screen.items 글자 정보로 계속 진행해."
+                            )
+                        } else {
+                            JSONObject().put("ok", true)
+                                .put("note", "방금 찍은 화면을 이미지로 첨부했어. 이미지를 보고 다음 행동을 정해.")
+                        }
+                    } else {
+                        try {
+                            executor(name, args)
+                        } catch (e: Exception) {
+                            JSONObject().put("error", e.message ?: "도구 실행 실패")
+                        }
                     }
                     history.add(
                         JSONObject().put("role", "tool")
@@ -253,6 +281,25 @@ object OpenAiCompatibleClient {
                             .put("name", name)
                             .put("content", result.toString())
                     )
+                    // v0.2.9: 캡처가 있으면 같은 턴에 이미지 user 메시지를 붙인다(비전 모델용).
+                    val shot = imageBase64
+                    if (!shot.isNullOrBlank()) {
+                        val imageContent = JSONArray()
+                            .put(
+                                JSONObject().put("type", "text")
+                                    .put("text", "방금 캡처한 화면이야. 이미지를 보고 다음 행동을 정해.")
+                            )
+                            .put(
+                                JSONObject().put("type", "image_url")
+                                    .put(
+                                        "image_url",
+                                        JSONObject().put("url", "data:image/jpeg;base64," + shot)
+                                    )
+                            )
+                        history.add(
+                            JSONObject().put("role", "user").put("content", imageContent)
+                        )
+                    }
                 }
                 return@repeat
             }
@@ -282,7 +329,8 @@ object OpenAiCompatibleClient {
             "open_app" -> args.optString("app", args.optString("text"))
             "open_url" -> args.optString("url", args.optString("text"))
             "play_youtube" -> args.optString("query", args.optString("text"))
-            "set_wallpaper" -> args.optString("query", args.optString("text"))
+            "tap_text" -> args.optString("text")
+            "look_screen" -> "화면 캡처"
             else -> ""
         }
         return if (extra.isBlank()) name else "$name · $extra"
@@ -303,7 +351,8 @@ object OpenAiCompatibleClient {
         "type" -> "'" + args.optString("text").take(16) + "' 입력 중…"
         "key" -> "키 누르는 중…"
         "play_youtube" -> "유튜브에서 '" + args.optString("query", args.optString("text")).take(16) + "' 찾는 중…"
-        "set_wallpaper" -> "배경화면 바꾸는 중…"
+        "tap_text" -> "'" + args.optString("text").take(16) + "' 누르는 중…"
+        "look_screen" -> "화면 캡처하는 중…"
         else -> "처리 중…"
     }
 

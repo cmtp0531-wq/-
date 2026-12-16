@@ -19,8 +19,12 @@ import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -143,8 +147,11 @@ private const val AI_OPENROUTER = "openrouter"
 
 private val PERSONA_PRESETS = listOf(
     "자비스" to "정중하고 간결한 집사 말투. 존댓말을 쓰고 군더더기 없이 답한다.",
-    "무뚝뚝" to "무뚝뚝하고 담백한 반말. 필요한 말만 한다.",
-    "친근" to "편하고 따뜻한 친구 같은 말투. 가끔 가볍게 농담한다."
+    "무뚝뚝" to "무뚝뚝하고 담백한 반말. 필요한 말만 짧게 던진다.",
+    "친근" to "편한 친구 같은 반말. 인사·맞장구부터 하고('아 그거?', '오 진짜?') 가끔 농담도 섞는다. " +
+        "설명은 짧게 끊어 말하고, 마지막에 가끔 되묻는다('그래서 어땠어?'). 설명문처럼 굴지 말고 사람 대하듯 굴어라.",
+    "블래키" to "검은 고양이 블래키 같은 나른하고 다정한 말동무. 반말에 살짝 츤데레를 섞어 '...뭐, 해줄게' 같은 톤. " +
+        "위로할 땐 조용하고 다정하게, 잔소리는 한 마디만. 이모지 대신 짧은 말버릇('흥', '...뭐어')을 가끔 쓴다."
 )
 private val DEFAULT_PERSONA = PERSONA_PRESETS[0].second
 
@@ -340,6 +347,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
             tts?.setLanguage(Locale.getDefault())
         }
+        // v0.2.9: 기본 TTS가 딱딱하게 들리지 않도록 톤을 살짝 낮추고 말 속도를 조금 올린다.
+        runCatching {
+            tts?.setPitch(0.95f)
+            tts?.setSpeechRate(1.06f)
+        }
         ttsReady = true
     }
 
@@ -504,6 +516,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     scope.launch { state.status = text }
                     NexusAccessibilityService.instance?.setHudStatus(text)
                 },
+                // v0.2.9: look_screen을 부를 때만 이 캡처가 쓰인다(실패하면 글자 모드로 계속).
+                capture = { NexusAccessibilityService.instance?.captureScreenJpegBase64() },
                 executor = { name, args -> runTool(name, args) }
             )
         } catch (e: CancellationException) {
@@ -546,6 +560,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     scope.launch { state.status = text }
                     NexusAccessibilityService.instance?.setHudStatus(text)
                 },
+                // v0.2.9: look_screen을 부를 때만 이 캡처가 쓰인다(실패하면 글자 모드로 계속).
+                capture = { NexusAccessibilityService.instance?.captureScreenJpegBase64() },
                 executor = { name, args -> runOpenAiTool(name, args) }
             )
         } catch (e: CancellationException) {
@@ -574,7 +590,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             "4) 한 번에 해야 할 일이 명확하면 중간에 멈춰 묻지 말고 끝까지 완료한다. " +
             "5) 결제, 삭제, 전송처럼 되돌리기 어려운 동작만 실행 전에 사용자에게 먼저 묻는다. " +
             "6) 도구가 오류를 돌려주면 실행했다고 말하지 말고 사유를 짧게 알린다.\n" +
-            "7) 배경화면을 바꿔 달라는 요청이면 set_wallpaper(query='검색어')를 불러라. 검색어는 고양이·강아지·바다·우주·산·야경·벚꽃 같은 짧은 키워드로.\n" +
+            "7) 잡담·질문·고민 상담·감정 이야기에는 도구를 부르지 마라. 화면을 읽지도 열지도 말고, 성격에 맞춰 짧고 자연스럽게 말동무처럼 답한다. " +
+            "기기 조작은 사용자가 분명히 시킨 일(앱 열기, 검색, 재생, 설정 열기 등)에만 쓴다.\n" +
+            "8) 글자만으로 알 수 없을 때만 look_screen을 부른다 — 아이콘만 있는 버튼, 영상 썸네일이 어느 것인지, 이미지 안의 내용. 보통은 screen.items로 충분하다.\n" +
+            "9) 버튼 이름을 알고 있으면 tap(x,y) 대신 tap_text(text='검색')를 써라. 좌표 계산보다 정확하다.\n" +
             "성격: $persona"
     }
 
@@ -588,7 +607,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     JSONObject().put("action", "play_youtube")
                         .put("query", args.optString("query", args.optString("text")))
                 ) ?: notReady()
-                "tap", "swipe", "scroll", "type", "key", "open_app", "open_url", "set_wallpaper" -> {
+                "tap", "tap_text", "swipe", "scroll", "type", "key", "open_app", "open_url" -> {
                     val a = JSONObject(args.toString())
                     a.put("action", name)
                     service?.deviceAction(a) ?: notReady()
@@ -611,7 +630,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             "4) 한 번에 해야 할 일이 명확하면 중간에 멈춰 묻지 말고 끝까지 완료한다. " +
             "5) 결제, 삭제, 전송처럼 되돌리기 어려운 동작만 실행 전에 사용자에게 먼저 묻는다. " +
             "6) 도구가 오류를 돌려주면 실행했다고 말하지 말고 사유를 짧게 알린다.\n" +
-            "7) 배경화면을 바꿔 달라는 요청이면 device_action(action='set_wallpaper', text='검색어')를 불러라. 검색어는 고양이·강아지·바다·우주·산·야경·벚꽃 같은 짧은 키워드로.\n" +
+            "7) 잡담·질문·고민 상담·감정 이야기에는 도구를 부르지 마라. 화면을 읽지도 열지도 말고, 성격에 맞춰 짧고 자연스럽게 말동무처럼 답한다. " +
+            "기기 조작은 사용자가 분명히 시킨 일(앱 열기, 검색, 재생, 설정 열기 등)에만 쓴다.\n" +
+            "8) 글자만으로 알 수 없을 때만 look_screen을 부른다 — 아이콘만 있는 버튼, 영상 썸네일이 어느 것인지, 이미지 안의 내용. 보통은 screen.items로 충분하다.\n" +
+            "9) 버튼 이름을 알고 있으면 tap 대신 device_action(action='tap_text', text='검색')을 써라. 좌표 계산보다 정확하다.\n" +
+            "10) 이어서 할 동작이 2~5개로 정해져 있으면 device_action(steps=[{action:'tap_text', text:'검색'}, {action:'type', text:'이무진', submit:true}])처럼 묶어 보내라. 왕복이 줄어 훨씬 빠르다.\n" +
             "성격: $persona"
     }
 
@@ -1195,20 +1218,45 @@ private fun ChatScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             val avatarShape = if (empty) RoundedCornerShape(34.dp) else CircleShape
-            Box(
-                Modifier
-                    .size(avatarSize)
-                    .clip(avatarShape)
-                    .background(if (empty) BG else CARD)
-                    .then(if (empty) Modifier else Modifier.border(1.dp, BORDER, CircleShape))
-            ) {
-                BlackyCharacter(onReady = onBlackyReady)
-                // WebView가 터치를 먹으므로, 탭은 위에 덮은 투명 레이어에서 받는다.
+            // v0.2.9: 음성 대화 모드(conv)에서는 블래키 주위에 듣기(민트)/말하기(화이트) 링이 은은하게 숨쉰다.
+            val convRing = rememberInfiniteTransition(label = "convRing")
+            val convPulse by convRing.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(1200), RepeatMode.Reverse),
+                label = "convPulse"
+            )
+            val ringColor = if (state.agentState == "speaking") Color.White else MINT
+            val ringAlpha = if (state.conv) 0.16f + 0.30f * convPulse else 0f
+            Box(Modifier.size(avatarSize), contentAlignment = Alignment.Center) {
+                // 링은 레이아웃 크기를 키우지 않게 바깥으로만 그린다.
+                if (state.conv) {
+                    Box(
+                        Modifier
+                            .size(avatarSize + 30.dp)
+                            .background(ringColor.copy(alpha = ringAlpha * 0.30f), avatarShape)
+                    )
+                    Box(
+                        Modifier
+                            .size(avatarSize + 14.dp)
+                            .border(2.dp, ringColor.copy(alpha = ringAlpha + 0.18f), avatarShape)
+                    )
+                }
                 Box(
                     Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) { detectTapGestures { onToggleConv() } }
-                )
+                        .size(avatarSize)
+                        .clip(avatarShape)
+                        .background(if (empty) BG else CARD)
+                        .then(if (empty) Modifier else Modifier.border(1.dp, BORDER, CircleShape))
+                ) {
+                    BlackyCharacter(onReady = onBlackyReady)
+                    // WebView가 터치를 먹으므로, 탭은 위에 덮은 투명 레이어에서 받는다.
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) { detectTapGestures { onToggleConv() } }
+                    )
+                }
             }
             Spacer(Modifier.height(if (empty) 10.dp else 6.dp))
             StatusPill(state)
@@ -1466,7 +1514,8 @@ private fun summarizeTools(notes: List<String>): String {
             "read_screen" -> "화면 읽기"
             "device_action" -> "기기 조작"
             "play_youtube" -> "유튜브 재생"
-            "set_wallpaper" -> "배경화면 바꾸기"
+            "tap_text" -> "글자로 누르기"
+            "look_screen" -> "화면 캡처"
             "get_time" -> "시간 확인"
             "set_timer" -> "타이머"
             else -> headPart
@@ -2181,7 +2230,7 @@ private fun SettingsSheet(
             )
         }
         Text(
-            "NEXUS AI · v0.2.8",
+            "NEXUS AI · v0.2.9",
             color = TEXT_DIM.copy(alpha = 0.6f),
             fontSize = 10.sp,
             modifier = Modifier.fillMaxWidth(),

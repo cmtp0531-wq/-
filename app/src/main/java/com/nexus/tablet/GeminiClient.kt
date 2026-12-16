@@ -96,6 +96,26 @@ object GeminiClient {
         return o
     }
 
+    /** v0.2.9 device_action.steps 항목 스키마 — 동작 하나를 담는 객체. */
+    private val STEP_ITEM_SCHEMA: JSONObject = JSONObject()
+        .put("type", "OBJECT")
+        .put(
+            "properties",
+            props(
+                "action" to obj("STRING"),
+                "x" to obj("NUMBER"),
+                "y" to obj("NUMBER"),
+                "x2" to obj("NUMBER"),
+                "y2" to obj("NUMBER"),
+                "direction" to obj("STRING"),
+                "text" to obj("STRING"),
+                "name" to obj("STRING"),
+                "app" to obj("STRING"),
+                "query" to obj("STRING"),
+                "submit" to obj("BOOLEAN")
+            )
+        )
+
     private val TOOLS: JSONArray = JSONArray().put(
         JSONObject().put(
             "functionDeclarations", JSONArray()
@@ -110,13 +130,23 @@ object GeminiClient {
                 )
                 .put(
                     JSONObject()
+                        .put("name", "look_screen")
+                        .put(
+                            "description",
+                            "지금 화면을 이미지로 직접 본다. 글자(screen.items)만으로는 알 수 없을 때만 드물게 쓴다 — 아이콘만 있는 버튼, 영상 썸네일이 어느 것인지, 이미지 안의 내용. 평소에는 read_screen이나 device_action 결과의 screen으로 판단해."
+                        )
+                        .put("parameters", schema(props(), emptyList()))
+                )
+                .put(
+                    JSONObject()
                         .put("name", "device_action")
                         .put(
                             "description",
-                            "태블릿 조작. action: tap(x,y) swipe(x,y,x2,y2) scroll(direction: up/down/left/right) " +
+                            "태블릿 조작. action: tap(x,y) tap_text(text: 화면에 보이는 글자로 찾아 누르기 — 좌표보다 정확) " +
+                                "swipe(x,y,x2,y2) scroll(direction: up/down/left/right) " +
                                 "type(text, submit=true면 입력 뒤 검색·전송까지) key(name: back/home/recents/enter) " +
-                                "open_app(app: 앱 이름·줄임말·패키지명) open_url(text: 주소) play_youtube(query: 유튜브 검색 결과 열기) " +
-                                "set_wallpaper(text: 배경화면 검색어, 예: 고양이·바다·우주·벚꽃). " +
+                                "open_app(app: 앱 이름·줄임말·패키지명) open_url(text: 주소) play_youtube(query: 유튜브 검색 결과 열기). " +
+                                "이어서 할 동작이 2~5개로 정해져 있으면 steps=[{action, text, ...}]에 넣어 한 번에 보내라(순서대로 실행 뒤 마지막에 화면 한 번). " +
                                 "실행 결과에는 곧바로 최신 화면(screen.items)이 함께 들어 있다. 화면이 늦게 바뀌어 보일 때만 wait(ms)를 줘서 더 기다린다."
                         )
                         .put(
@@ -134,7 +164,10 @@ object GeminiClient {
                                     "app" to obj("STRING"),
                                     "query" to obj("STRING"),
                                     "submit" to obj("BOOLEAN"),
-                                    "wait" to obj("NUMBER")
+                                    "wait" to obj("NUMBER"),
+                                    "steps" to JSONObject().put("type", "ARRAY")
+                                        .put("description", "최대 5개 동작을 220ms 간격으로 순서대로 실행")
+                                        .put("items", STEP_ITEM_SCHEMA)
                                 ),
                                 listOf("action")
                             )
@@ -176,6 +209,8 @@ object GeminiClient {
         history: MutableList<JSONObject>,
         userText: String,
         onStatus: (String) -> Unit = {},
+        /** v0.2.9 look_screen용 캡처 공급자. 실패·미지원이면 null을 돌려준다. */
+        capture: (suspend () -> String?)? = null,
         executor: suspend (String, JSONObject) -> JSONObject
     ): AgentResult {
         val key = apiKey.trim()
@@ -237,16 +272,41 @@ object GeminiClient {
             }
 
             val responses = JSONArray()
+            // v0.2.9: look_screen일 때만 화면 이미지를 같은 user 턴에 inlineData로 붙인다.
+            val imageParts = JSONArray()
             for (part in calls) {
                 val fc = part.optJSONObject("functionCall") ?: continue
                 val name = fc.optString("name")
                 val args = fc.optJSONObject("args") ?: JSONObject()
                 notes.add(describeCall(name, args))
                 onStatus(statusFor(name, args))
-                val result = try {
-                    executor(name, args)
-                } catch (e: Exception) {
-                    JSONObject().put("error", e.message ?: "도구 실행 실패")
+                val result = if (name == "look_screen") {
+                    val base64 = try {
+                        capture?.invoke()
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (base64.isNullOrBlank()) {
+                        JSONObject().put(
+                            "error",
+                            "화면 캡처를 하지 못했어(미지원 기기이거나 보안 화면). screen.items 글자 정보로 계속 진행해."
+                        )
+                    } else {
+                        imageParts.put(
+                            JSONObject().put(
+                                "inlineData",
+                                JSONObject().put("mimeType", "image/jpeg").put("data", base64)
+                            )
+                        )
+                        JSONObject().put("ok", true)
+                            .put("note", "방금 찍은 화면을 이미지로 첨부했어. 이미지를 보고 다음 행동을 정해.")
+                    }
+                } else {
+                    try {
+                        executor(name, args)
+                    } catch (e: Exception) {
+                        JSONObject().put("error", e.message ?: "도구 실행 실패")
+                    }
                 }
                 responses.put(
                     JSONObject().put(
@@ -255,7 +315,10 @@ object GeminiClient {
                     )
                 )
             }
-            history.add(JSONObject().put("role", "user").put("parts", responses))
+            val userParts = JSONArray()
+            for (i in 0 until imageParts.length()) userParts.put(imageParts.optJSONObject(i))
+            for (i in 0 until responses.length()) userParts.put(responses.optJSONObject(i))
+            history.add(JSONObject().put("role", "user").put("parts", userParts))
         }
 
         trimHistory(history)
@@ -273,6 +336,7 @@ object GeminiClient {
             "play_youtube" -> args.optString("query")
             "set_timer" -> args.optInt("seconds", 0).toString() + "초"
             "read_screen" -> "화면 읽기"
+            "look_screen" -> "화면 캡처"
             "get_time" -> "시간"
             else -> ""
         }
@@ -282,6 +346,7 @@ object GeminiClient {
     /** UI에 바로 보여 줄 진행 문구("유튜브 여는 중…" 등). */
     private fun statusFor(name: String, args: JSONObject): String = when (name) {
         "read_screen" -> "화면 보는 중…"
+        "look_screen" -> "화면 캡처하는 중…"
         "get_time" -> "시간 확인 중…"
         "set_timer" -> "타이머 맞추는 중…"
         "play_youtube" -> "유튜브에서 '" + args.optString("query").take(16) + "' 찾는 중…"
@@ -296,6 +361,7 @@ object GeminiClient {
                 else -> "스크롤하는 중…"
             }
             "type" -> "'" + args.optString("text").take(16) + "' 입력 중…"
+            "tap_text" -> "'" + args.optString("text").take(16) + "' 누르는 중…"
             "key" -> "키 누르는 중…"
             "play_youtube" -> "유튜브에서 '" + args.optString("query", args.optString("text")).take(16) + "' 찾는 중…"
             else -> "조작하는 중…"

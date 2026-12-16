@@ -2,22 +2,32 @@ package com.nexus.tablet
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.annotation.RequiresApi
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.hardware.HardwareBuffer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Base64
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import kotlin.coroutines.resume
 
 /**
  * v0.2.0: Termux + ADB 브리지 대신 앱 자체 접근성 서비스로 화면을 읽고 조작한다.
@@ -41,10 +51,19 @@ class NexusAccessibilityService : AccessibilityService() {
         @Volatile
         var appInForeground: Boolean = false
 
-        // v0.2.8: 화면 JSON 다이어트 — 80개 → 35개, 라벨 80자 → 48자
-        private const val MAX_ITEMS = 35
+        // v0.2.8: 화면 JSON 다이어트 — 라벨 80자 → 48자, 깊이 60
+        // v0.2.9: 2패스 수집 — 조작 노드 45개를 먼저, 남는 자리에 일반 텍스트 15개 (총 60개)
+        private const val MAX_ACTION_ITEMS = 45
+        private const val MAX_TEXT_ITEMS = 15
+        private const val MAX_ITEMS = MAX_ACTION_ITEMS + MAX_TEXT_ITEMS
         private const val MAX_DEPTH = 60
         private const val MAX_LABEL = 48
+
+        // v0.2.9: steps 배치 최대 개수·간격, 화면 캡처 긴 변·JPEG 품질
+        private const val MAX_STEPS = 5
+        private const val STEP_GAP = 220L
+        private const val MAX_SHOT_SIDE = 960
+        private const val JPEG_QUALITY = 65
         private const val QUERY_ALL = "android.permission.QUERY_ALL_PACKAGES"
 
         /** 행동 뒤 UI가 바뀔 시간. 이만큼 기다린 다음 최신 화면을 결과에 붙인다. (v0.2.4: 절반 이상 단축) */
@@ -52,12 +71,12 @@ class NexusAccessibilityService : AccessibilityService() {
             "open_app" to 550L,
             "open_url" to 1000L,
             "tap" to 220L,
+            "tap_text" to 220L,
             "swipe" to 260L,
             "scroll" to 260L,
             "key" to 220L,
             "type" to 180L,
-            "play_youtube" to 850L,
-            "set_wallpaper" to 0L
+            "play_youtube" to 850L
         )
 
         private val CHOSUNG = arrayOf(
@@ -155,12 +174,11 @@ class NexusAccessibilityService : AccessibilityService() {
 
     // ---------------------------------------------------------------- 읽기
 
-    /** 현재 화면의 클릭 가능/글자 있는 노드를 {t, x, y, tap} 목록(최대 35개)으로 돌려준다. */
+    /** 현재 화면의 클릭 가능/글자 있는 노드를 {t, x, y, tap} 목록(최대 60개)으로 돌려준다. */
     fun readScreenJson(): JSONObject {
         val root = rootInActiveWindow
             ?: return JSONObject().put("error", "화면을 읽지 못했어. 지금 앱이 화면 읽기를 막고 있을 수 있어.")
-        val items = JSONArray()
-        collect(root, items, HashSet(), 0)
+        val items = collectScreen(root)
         val dm = resources.displayMetrics
         cursor?.blink()
         return JSONObject()
@@ -179,48 +197,165 @@ class NexusAccessibilityService : AccessibilityService() {
         return out
     }
 
+    // ---------------------------------------------------------------- 화면 캡처 (v0.2.9)
+
+    /**
+     * 하이브리드 look_screen: 아이콘·썸네일처럼 글자만으로 알 수 없을 때만 AI가 부른다.
+     * 서비스 설정의 canTakeScreenshot 덕분에 API 30+에서는 추가 팝업 없이 찍는다.
+     * 반환은 긴 변 960px · JPEG quality 65의 Base64. 미지원·실패면 null(글자 모드로 계속).
+     */
+    suspend fun captureScreenJpegBase64(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return try {
+            val shot = withContext(Dispatchers.Main) { takeScreenshotOrNull() } ?: return null
+            withContext(Dispatchers.Default) { screenshotToJpegBase64(shot) }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private suspend fun takeScreenshotOrNull(): AccessibilityService.ScreenshotResult? =
+        suspendCancellableCoroutine { cont ->
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : AccessibilityService.TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                            if (cont.isActive) cont.resume(screenshot)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+
+    /** HardwareBuffer → 소프트웨어 비트맵 → 긴 변 960px 축소 → JPEG 65 → Base64. 리소스는 항상 해제한다. */
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun screenshotToJpegBase64(shot: AccessibilityService.ScreenshotResult): String? {
+        val buffer: HardwareBuffer = shot.hardwareBuffer
+        var wrapped: Bitmap? = null
+        var soft: Bitmap? = null
+        var scaled: Bitmap? = null
+        return try {
+            wrapped = Bitmap.wrapHardwareBuffer(buffer, shot.colorSpace)
+            soft = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+            var target: Bitmap = soft ?: return null
+            val longSide = maxOf(target.width, target.height)
+            if (longSide > MAX_SHOT_SIDE) {
+                val scale = MAX_SHOT_SIDE.toFloat() / longSide.toFloat()
+                val w = (target.width * scale).toInt().coerceAtLeast(1)
+                val h = (target.height * scale).toInt().coerceAtLeast(1)
+                val small = Bitmap.createScaledBitmap(target, w, h, true)
+                scaled = small
+                target = small
+            }
+            val bytes = ByteArrayOutputStream()
+            target.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, bytes)
+            Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
+        } catch (e: Exception) {
+            null
+        } finally {
+            runCatching { scaled?.recycle() }
+            runCatching { soft?.recycle() }
+            runCatching { wrapped?.recycle() }
+            runCatching { buffer.close() }
+        }
+    }
+
     /**
      * v0.2.5 화면 덤프 경량화:
      *  - 텍스트/설명도 없고 클릭도 안 되는 빈 컨테이너는 싣지 않는다.
      *  - 화면 밖 좌표(bottom <= 0 또는 top >= screenH, 좌우도 밖)와 안 보이는 노드는 버린다.
-     *  - 80자가 넘는 긴 텍스트는 자르고 줄바꿈·연속 공백을 한 칸으로 접는다.
+     *  - 긴 텍스트는 자르고 줄바꿈·연속 공백을 한 칸으로 접는다.
      *  - 같은 글자·좌표의 중복 노드는 한 번만 싣는다.
      * v0.2.8 컨텍스트 다이어트:
-     *  - 글자·설명이 없는 노드는 클릭 가능해도 버린다(빈 라벨 t="" 노드가 JSON만 부풀렸다).
-     *  - 최대 항목 80 → 35개, 라벨 80 → 48자, 같은 글자·좌표는 tap 여부와 무관하게 한 번만.
+     *  - 최대 항목 80 → 35개, 라벨 80 → 48자.
+     * v0.2.9 2패스 수집 (상단바·탭이 35개를 다 먹어 본문 버튼이 잘리던 문제):
+     *  1차 — isClickable/isEditable/isScrollable 인 조작 노드를 먼저 최대 45개 (라벨이 없으면 자식 글자로 대신)
+     *  2차 — 남은 여유로 일반 텍스트 노드를 최대 15개 추가해 총 60개
      */
-    private fun collect(node: AccessibilityNodeInfo?, out: JSONArray, seen: MutableSet<String>, depth: Int) {
-        if (node == null || out.length() >= MAX_ITEMS || depth > MAX_DEPTH) return
-        val rawText = node.text?.toString()?.takeIf { it.isNotBlank() }
-            ?: node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
-        val text = rawText?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotBlank() }
-        val tap = node.isClickable
-        if (text != null) {
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            val dm = resources.displayMetrics
-            val onScreen = rect.bottom > 0 && rect.top < dm.heightPixels &&
-                rect.right > 0 && rect.left < dm.widthPixels
-            if (onScreen && rect.width() > 0 && rect.height() > 0 && node.isVisibleToUser) {
-                val label = text.take(MAX_LABEL)
-                val cx = rect.centerX()
-                val cy = rect.centerY()
-                val key = "$label|$cx|$cy"
-                if (seen.add(key)) {
-                    out.put(
-                        JSONObject()
-                            .put("t", label)
-                            .put("x", cx)
-                            .put("y", cy)
-                            .put("tap", tap)
-                    )
-                }
-            }
+    private fun collectScreen(root: AccessibilityNodeInfo): JSONArray {
+        val out = JSONArray()
+        val seen = HashSet<String>()
+        collectNodes(root, out, seen, 0, MAX_ACTION_ITEMS, true)
+        if (out.length() < MAX_ITEMS) {
+            collectNodes(root, out, seen, 0, MAX_ITEMS, false)
+        }
+        return out
+    }
+
+    private fun collectNodes(
+        node: AccessibilityNodeInfo?,
+        out: JSONArray,
+        seen: MutableSet<String>,
+        depth: Int,
+        limit: Int,
+        actionablePass: Boolean
+    ) {
+        if (node == null || out.length() >= limit || depth > MAX_DEPTH) return
+        val actionable = node.isClickable || node.isEditable || node.isScrollable
+        // 1패스는 조작 노드만, 2패스는 조작이 아닌 글자 노드만 맡는다(중복 방지는 seen이 한다).
+        if (actionable == actionablePass) {
+            val label = labelOf(node, deep = actionable)
+            if (label != null) putItem(node, label, out, seen)
         }
         for (i in 0 until node.childCount) {
-            if (out.length() >= MAX_ITEMS) return
-            collect(node.getChild(i), out, seen, depth + 1)
+            if (out.length() >= limit) return
+            collectNodes(node.getChild(i), out, seen, depth + 1, limit, actionablePass)
         }
+    }
+
+    /** 노드의 글자. 조작 노드는 자기 글자가 없으면 자식 글자를 모아 라벨로 쓴다(아이콘 버튼). */
+    private fun labelOf(node: AccessibilityNodeInfo, deep: Boolean): String? {
+        val direct = node.text?.toString()?.takeIf { it.isNotBlank() }
+            ?: node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+        val raw = direct ?: if (deep) firstChildText(node, 0) else null
+        return raw?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun firstChildText(node: AccessibilityNodeInfo, depth: Int): String? {
+        if (depth > 6) return null
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val t = child.text?.toString()?.takeIf { it.isNotBlank() }
+                ?: child.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+            if (t != null) return t
+            firstChildText(child, depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    /** 화면 안에 보이는 노드만 {t, x, y, tap}으로 넣는다. 같은 글자·좌표는 한 번만. */
+    private fun putItem(
+        node: AccessibilityNodeInfo,
+        label: String,
+        out: JSONArray,
+        seen: MutableSet<String>
+    ) {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val dm = resources.displayMetrics
+        val onScreen = rect.bottom > 0 && rect.top < dm.heightPixels &&
+            rect.right > 0 && rect.left < dm.widthPixels
+        if (!onScreen || rect.width() <= 0 || rect.height() <= 0 || !node.isVisibleToUser) return
+        val text = label.take(MAX_LABEL)
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        if (!seen.add("$text|$cx|$cy")) return
+        out.put(
+            JSONObject()
+                .put("t", text)
+                .put("x", cx)
+                .put("y", cy)
+                .put("tap", node.isClickable || node.isEditable)
+        )
     }
 
     // ---------------------------------------------------------------- 화면 오버레이
@@ -249,16 +384,110 @@ class NexusAccessibilityService : AccessibilityService() {
     /**
      * 좌표 탭. 0길이 패스는 제스처가 취소되므로 lineTo(x+1, y+1)로 길이를 준다.
      * v0.2.4: 커서 애니메이션을 기다리지 않고 곧바로 dispatchGesture — 스트로크 35ms.
+     * v0.2.9: 좌표에 있는 가장 안쪽 클릭 가능 노드를 먼저 찾아 ACTION_CLICK으로 누르고,
+     *         없거나 거부되면 55ms 탭 제스처로 떨어진다(좌표가 몇 px 틀려도 정확히 눌린다).
      */
     fun tap(x: Int, y: Int): Boolean {
         val (cx, cy) = clamp(x, y)
         cursor?.show(cx, cy)
+        val hit = findClickableAt(rootInActiveWindow, cx, cy, 0)
+        if (hit != null && hit.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
         val path = Path().apply {
             moveTo(cx.toFloat(), cy.toFloat())
             lineTo((cx + 1).toFloat(), (cy + 1).toFloat())
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 35L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 55L)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    /** (x, y)를 품고 있는 클릭 가능 노드 중 가장 안쪽(깊은) 것. */
+    private fun findClickableAt(
+        node: AccessibilityNodeInfo?,
+        x: Int,
+        y: Int,
+        depth: Int
+    ): AccessibilityNodeInfo? {
+        if (node == null || depth > 40) return null
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (!rect.contains(x, y)) return null
+        var best: AccessibilityNodeInfo? = null
+        for (i in 0 until node.childCount) {
+            findClickableAt(node.getChild(i), x, y, depth + 1)?.let { best = it }
+        }
+        if (best == null && node.isClickable && node.isVisibleToUser) best = node
+        return best
+    }
+
+    /**
+     * v0.2.9 tap_text: 화면에서 text 또는 contentDescription이 [target]을 포함(대소문자 무시)하는
+     * 노드를 찾아 ACTION_CLICK으로 누르고, 클릭이 거부되면 그 노드 중심을 탭한다.
+     * AI가 픽셀 좌표를 잘못 계산해 헛손질하는 경우를 크게 줄인다.
+     */
+    fun tapText(target: String): JSONObject {
+        val needle = target.trim()
+        if (needle.isBlank()) return err("tap_text에는 text가 필요해.")
+        val root = rootInActiveWindow ?: return err("화면을 읽지 못했어.")
+        val lowered = needle.lowercase()
+        val exact = ArrayList<Pair<AccessibilityNodeInfo, String>>()
+        val partial = ArrayList<Pair<AccessibilityNodeInfo, String>>()
+        scanByText(root, lowered, exact, partial, 0)
+        val picked = exact.firstOrNull() ?: partial.firstOrNull()
+            ?: return err("화면에 '$needle' 글자가 있는 노드가 없어. screen.items에서 다른 글자를 골라 봐.")
+
+        val (node, label) = picked
+        var clickable: AccessibilityNodeInfo? = node
+        while (clickable != null && !clickable.isClickable) clickable = clickable.parent
+
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val hasPoint = rect.width() > 0 && rect.height() > 0
+        if (hasPoint) cursor?.show(rect.centerX(), rect.centerY())
+
+        val nodeClicked = clickable != null &&
+            clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        // 노드 클릭이 거부되거나 클릭 가능한 부모가 없을 때만 중심 좌표로 한 번 더 시도한다.
+        val tapped = if (!nodeClicked && hasPoint) tap(rect.centerX(), rect.centerY()) else false
+
+        val out = JSONObject()
+            .put("ok", nodeClicked || tapped)
+            .put("matched", label)
+            .put("by", if (nodeClicked) "node_click" else "gesture")
+        if (!nodeClicked && !tapped) {
+            out.put("error", "'$label'를 눌렀지만 반응이 없어. 다른 항목을 골라 봐.")
+        }
+        return out
+    }
+
+    /** 글자·설명에 [needle]이 들어 있는 노드를 모은다. 글자가 정확히 같은 노드를 먼저 쓴다. */
+    private fun scanByText(
+        node: AccessibilityNodeInfo?,
+        needle: String,
+        exact: MutableList<Pair<AccessibilityNodeInfo, String>>,
+        partial: MutableList<Pair<AccessibilityNodeInfo, String>>,
+        depth: Int
+    ) {
+        if (node == null || depth > 40) return
+        val text = node.text?.toString()?.trim().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        val hit = when {
+            text.lowercase() == needle || desc.lowercase() == needle -> text.ifBlank { desc }
+            text.lowercase().contains(needle) || desc.lowercase().contains(needle) -> text.ifBlank { desc }
+            else -> null
+        }
+        if (hit != null && node.isVisibleToUser) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) {
+                val label = hit.replace(Regex("\\s+"), " ").take(MAX_LABEL)
+                val pair = node to label
+                val isExact = text.lowercase() == needle || desc.lowercase() == needle
+                if (isExact) exact.add(pair) else partial.add(pair)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            scanByText(node.getChild(i), needle, exact, partial, depth + 1)
+        }
     }
 
     fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, duration: Long = 300L): Boolean {
@@ -689,6 +918,11 @@ class NexusAccessibilityService : AccessibilityService() {
      * ok/실패와 상관없이 UI가 바뀔 시간만큼 기다린 뒤 최신 화면을 "screen"으로 함께 넣는다.
      */
     suspend fun deviceAction(args: JSONObject, includeScreen: Boolean = true): JSONObject {
+        // v0.2.9 steps 배치: [{action:'tap_text', text:'검색'}, {action:'type', text:'이무진', submit:true}]처럼
+        // 2~5개 동작을 한 번에 받아 순서대로 실행하고 마지막에만 화면을 붙인다.
+        val steps = args.optJSONArray("steps")
+        if (steps != null && steps.length() > 0) return runSteps(steps, includeScreen)
+
         val action = args.optString("action").lowercase()
         val started = SystemClock.elapsedRealtime()
         val result = try {
@@ -697,6 +931,8 @@ class NexusAccessibilityService : AccessibilityService() {
                     if (!args.has("x") || !args.has("y")) return err("tap에는 x, y가 필요해.")
                     ok(tap(args.optInt("x"), args.optInt("y")))
                 }
+                // v0.2.9: 글자로 찾아 누르기 — 좌표 계산보다 정확하다.
+                "tap_text" -> tapText(args.optString("text", args.optString("query")))
                 "swipe" -> {
                     if (!args.has("x") || !args.has("y") || !args.has("x2") || !args.has("y2")) {
                         return err("swipe에는 x, y, x2, y2가 필요해.")
@@ -719,18 +955,6 @@ class NexusAccessibilityService : AccessibilityService() {
                 "open_app" -> openApp(args.optString("app", args.optString("text")))
                 "open_url" -> openUrl(args.optString("text", args.optString("url")))
                 "play_youtube" -> openYouTubeSearch(args.optString("query", args.optString("text")))
-                "set_wallpaper" -> {
-                    // v0.2.8: AI가 판단해 부를 때도 배경화면을 바로 바꾼다.
-                    val res = WallpaperHelper.setFromQuery(
-                        this,
-                        args.optString("query", args.optString("text"))
-                    )
-                    if (res.ok) {
-                        ok(true).put("message", res.reply).put("keyword", res.source)
-                    } else {
-                        err(res.reply)
-                    }
-                }
                 else -> err("알 수 없는 action: $action")
             }
         } catch (e: Exception) {
@@ -744,6 +968,47 @@ class NexusAccessibilityService : AccessibilityService() {
         result.put("screen", snapshot())
         result.put("waited_ms", wait)
         return result
+    }
+
+    /**
+     * v0.2.9 steps 배치 실행. 최대 5개, 각 동작 사이 220ms 간격.
+     * 중간 동작에는 화면을 붙이지 않고(includeScreen=false) 맨 마지막에 한 번만 붙인다.
+     */
+    private suspend fun runSteps(steps: JSONArray, includeScreen: Boolean): JSONObject {
+        val started = SystemClock.elapsedRealtime()
+        val details = JSONArray()
+        val count = steps.length().coerceAtMost(MAX_STEPS)
+        var done = 0
+        var failed = 0
+        for (i in 0 until count) {
+            val step = steps.optJSONObject(i) ?: continue
+            val stepArgs = JSONObject(step.toString())
+            stepArgs.remove("steps")
+            val stepAction = stepArgs.optString("action").lowercase()
+            if (stepAction.isBlank()) {
+                details.put(JSONObject().put("index", i).put("error", "action이 없어."))
+                failed++
+                continue
+            }
+            val res = deviceAction(stepArgs, includeScreen = false)
+            details.put(
+                JSONObject().put("index", i).put("action", stepAction).put("result", res)
+            )
+            done++
+            val stepOk = res.optBoolean("ok") && !res.has("error")
+            if (!stepOk) failed++
+            if (i < count - 1) delay(STEP_GAP)
+        }
+        val out = JSONObject()
+            .put("ok", failed == 0)
+            .put("steps_done", done)
+            .put("steps", details)
+        if (failed > 0) out.put("failed", failed)
+        if (!includeScreen) return out
+        delay(ACTION_WAIT["tap"] ?: 220L)
+        out.put("screen", snapshot())
+        out.put("waited_ms", SystemClock.elapsedRealtime() - started)
+        return out
     }
 
     private fun ok(success: Boolean): JSONObject =

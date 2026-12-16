@@ -4,9 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.provider.Settings
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 /**
  * v0.2.5: Gemini/Groq 서버 왕복 0회로 바로 처리하는 로컬 직통 경로.
@@ -162,48 +160,21 @@ object LocalFastPath {
         }
     }
 
-    // ---------------------------------------------------------------- v0.2.8 배경화면 바꾸기
+    // ---------------------------------------------------------------- v0.2.9 배경화면은 갤러리에서 고르기
+    //   v0.2.8의 웹 이미지 검색 자동 변경(WallpaperHelper)은 사용자 요청으로 완전히 제거했다.
+    //   사진을 받아 오지 않고, 배경화면을 바꾸려는 요청이면 기기 기본 선택창만 연다.
 
     private val WALLPAPER_TRIGGER = Regex("(?:배경|바탕)\\s*화면")
     private val WALLPAPER_VERB = Regex("(바꿔|바꾸어|바꾸|설정\\s*해|변경\\s*해|변경|해\\s*줘|해줘|해\\s*봐)")
-    private val WALLPAPER_SETTING_END = Regex("설정\\s*$")
 
     /**
-     * "배경화면 바꿔줘", "귀여운 고양이로 배경화면 바꿔줘", "배경화면을 바다로 설정해줘" 같은 요청에서
-     * 검색 키워드만 뽑는다. 배경화면 얘기가 아니거나 바꾸라는 말이 없으면 null.
+     * "배경화면 바꿔줘", "갤러리에서 배경화면 골라줘"처럼 배경화면을 바꾸려는 요청인지.
+     * "배경화면 설정 열어", "배경화면 뭐 있어"처럼 바꾸라는 말이 없으면 false.
      */
-    private fun matchWallpaper(prompt: String): String? {
+    private fun isWallpaperRequest(prompt: String): Boolean {
         val raw = prompt.trim()
-        if (!WALLPAPER_TRIGGER.containsMatchIn(raw)) return null
-        // "배경화면 설정 열어" 같은 설정 화면 열기는 제외 — 바꾸라는 말이 있어야 한다.
-        if (!WALLPAPER_VERB.containsMatchIn(raw) && !WALLPAPER_SETTING_END.containsMatchIn(raw)) return null
-
-        var q = raw
-        // 1) 앞에 붙은 "배경화면을/바탕화면 "
-        q = q.replace(
-            Regex("^(?:내\\s*)?(?:배경\\s*화면|바탕\\s*화면)\\s*(?:을|를|은|는|으로|로|에)?\\s*"),
-            ""
-        )
-        // 2) 끝에 붙은 "(으)로 배경화면 (좀) 바꿔줘 / 설정해줘 / 해줘"
-        q = q.replace(
-            Regex(
-                "\\s*(?:으로|로)?\\s*(?:배경\\s*화면|바탕\\s*화면)?\\s*(?:을|를)?\\s*(?:좀\\s*)?" +
-                    "(?:바꿔\\s*줘|바꿔\\s*주세요|바꿔\\s*봐|바꿔|바꾸어\\s*줘|설정\\s*해\\s*줘|설정\\s*해\\s*주세요|설정해|설정" +
-                    "|변경\\s*해\\s*줘|변경해|해\\s*줘|해줘|해\\s*봐)$"
-            ),
-            ""
-        )
-        // 3) 문장 중간에 남은 동사·"배경화면"·조사 제거
-        q = q.replace(
-            Regex("(바꿔\\s*줘|바꿔\\s*주세요|바꿔|바꾸어\\s*줘|설정\\s*해\\s*줘|설정\\s*해|설정해|설정|변경\\s*해\\s*줘|변경해|해\\s*줘|해줘)"),
-            " "
-        )
-        q = q.replace(WALLPAPER_TRIGGER, " ")
-        // 앞·뒤에 남은 조사만 떼낸다. ("고양이"의 "이"처럼 단어 일부를 떼지 않게 공백 뒤 조사만)
-        q = q.replace(Regex("^(?:을|를|은|는|이|가|으로|로|에)\\s+"), "")
-        q = q.replace(Regex("\\s*(?:으로|로)\\s*$"), "")
-        q = q.replace(Regex("\\s+"), " ").trim()
-        return q
+        if (!WALLPAPER_TRIGGER.containsMatchIn(raw)) return false
+        return WALLPAPER_VERB.containsMatchIn(raw)
     }
 
     // ---------------------------------------------------------------- 진입점
@@ -273,23 +244,23 @@ object LocalFastPath {
             }
         }
 
-        // 1-d) v0.2.8 배경화면 바꾸기 — AI 왕복 없이 무료 이미지 검색(Wikimedia Commons → LoremFlickr) → WallpaperManager
-        //      네트워크 호출이라 IO 스레드에서 돌린다. (handle은 suspend fun)
-        matchWallpaper(raw)?.let { query ->
-            service.setAgentBusy(true)
-            onStatus("배경화면 바꾸는 중…")
-            try {
-                val res = withContext(Dispatchers.IO) {
-                    WallpaperHelper.setFromQuery(service, query)
-                }
-                val note = if (res.ok && res.source.isNotBlank()) {
-                    "로컬 직통 · 배경화면 '${res.source}'"
-                } else {
+        // 1-d) v0.2.9 배경화면 — 웹에서 사진을 받지 않는다. 선택창만 열고 고르는 건 사용자가 한다.
+        if (isWallpaperRequest(raw)) {
+            return try {
+                val chooser = Intent.createChooser(
+                    Intent(Intent.ACTION_SET_WALLPAPER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    "배경화면 선택"
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                service.startActivity(chooser)
+                Result(
+                    "배경화면 선택창 열었어. 갤러리에서 마음에 드는 사진을 골라 줘.",
+                    "로컬 직통 · 배경화면 선택창"
+                )
+            } catch (e: Exception) {
+                Result(
+                    "배경화면 선택창을 열지 못했어: ${e.message ?: "실행 실패"}",
                     "로컬 직통 · 배경화면"
-                }
-                return Result(res.reply, note)
-            } finally {
-                service.setAgentBusy(false)
+                )
             }
         }
 
