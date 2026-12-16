@@ -15,6 +15,7 @@ import java.net.URL
 /**
  * v0.2.6: OpenAI 호환 chat/completions 공통 엔진.
  * v0.2.10: Z.ai 추가 + look_screen 이미지가 들어온 턴에만 쓰는 visionModels + 429 한 번 재시도.
+ * v0.2.11: disableThinking(thinking.type=disabled) + tool_calls.arguments 객체/문자열 둘 다 허용.
  *
  * Groq · NVIDIA NIM · OpenRouter · Z.ai는 요청·응답 프로토콜이 완전히 같고 엔드포인트·헤더·모델 이름만 다르다.
  * 그래서 한 번만 구현하고 엔진별 차이는 [OpenAiEngineSpec]으로 넘긴다.
@@ -43,6 +44,12 @@ class OpenAiEngineSpec(
     val visionModels: List<String> = emptyList(),
     /** v0.2.10: 429(한도·동시성 제한)가 나면 다음 모델로 넘기기 전에 한 번 짧게 쉬었다가 같은 모델을 재시도한다. */
     val retryOnceOn429: Boolean = false,
+    /**
+     * v0.2.11: Z.ai GLM처럼 생각(thinking/reasoning)이 기본 켜짐인 엔진은 요청에 `"thinking":{"type":"disabled"}`를 넣는다.
+     * 생각이 켜져 있으면 max_tokens(1024)를 추론에 다 써 버려 정답이 비거나 25초 타임아웃이 나서
+     * "다른 모델로 재시도 중…" 폴백만 반복했다. 비전 모델(glm-4.6v-flash)은 이미지 턴에만 쓰므로 넣지 않는다.
+     */
+    val disableThinking: Boolean = false,
     /** 429 재시도 전 대기(ms). retry-after 헤더/본문 값이 있으면 그 값을 우선한다. */
     val retry429DelayMs: Long = 1500
 )
@@ -234,6 +241,11 @@ object OpenAiCompatibleClient {
                 .put("temperature", 0.2)
                 .put(spec.maxTokensField, MAX_TOKENS)
 
+            // v0.2.11: 생각(thinking) 끄기 — 추론에 토큰·시간을 쓰지 않고 바로 답하게 한다.
+            if (spec.disableThinking && !useVision) {
+                body.put("thinking", JSONObject().put("type", "disabled"))
+            }
+
             val attempt = callWithFallback(spec, key, preferredModel, body, onStatus, useVision)
             if (!attempt.ok) {
                 trimHistory(history)
@@ -251,21 +263,20 @@ object OpenAiCompatibleClient {
             val contentText = if (message.isNull("content")) "" else message.optString("content").trim()
 
             if (toolCalls != null && toolCalls.length() > 0) {
+                // v0.2.11: Z.ai가 arguments를 JSON 문자열이 아니라 객체로 보내는 경우가 있어 객체로 통일해 두고,
+                // 기록에 되돌려 보낼 때는 다시 문자열로 바꾼다(대부분의 엔진이 문자열만 받는다).
+                val calls = normalizeToolCalls(toolCalls)
                 val assistant = JSONObject().put("role", "assistant")
                 assistant.put("content", if (contentText.isEmpty()) JSONObject.NULL else contentText)
-                assistant.put("tool_calls", toolCalls)
+                assistant.put("tool_calls", stringifyToolCalls(calls))
                 history.add(assistant)
 
-                for (i in 0 until toolCalls.length()) {
-                    val call = toolCalls.optJSONObject(i) ?: continue
+                for (i in 0 until calls.length()) {
+                    val call = calls.optJSONObject(i) ?: continue
                     val id = call.optString("id")
                     val f = call.optJSONObject("function") ?: continue
                     val name = f.optString("name")
-                    val args = try {
-                        JSONObject(f.optString("arguments").ifBlank { "{}" })
-                    } catch (e: Exception) {
-                        JSONObject()
-                    }
+                    val args = f.optJSONObject("arguments") ?: JSONObject()
                     notes.add(describeCall(name, args))
                     onStatus(statusFor(name, args))
                     var imageBase64: String? = null
@@ -332,6 +343,38 @@ object OpenAiCompatibleClient {
             false,
             lastModel
         )
+    }
+
+    /** v0.2.11: tool_calls[i].function.arguments를 JSONObject로 통일한다(문자열·객체·빈 값 모두). */
+    private fun normalizeToolCalls(toolCalls: JSONArray): JSONArray {
+        val out = JSONArray()
+        for (i in 0 until toolCalls.length()) {
+            val call = toolCalls.optJSONObject(i) ?: continue
+            val copy = JSONObject(call.toString())
+            val f = copy.optJSONObject("function") ?: continue
+            val args = f.optJSONObject("arguments") ?: try {
+                JSONObject(f.optString("arguments").ifBlank { "{}" })
+            } catch (e: Exception) {
+                JSONObject()
+            }
+            f.put("arguments", args)
+            out.put(copy)
+        }
+        return out
+    }
+
+    /** v0.2.11: 기록에 되돌려 보낼 때 arguments를 JSON 문자열로 되돌린다. */
+    private fun stringifyToolCalls(calls: JSONArray): JSONArray {
+        val out = JSONArray()
+        for (i in 0 until calls.length()) {
+            val call = calls.optJSONObject(i) ?: continue
+            val copy = JSONObject(call.toString())
+            val f = copy.optJSONObject("function") ?: continue
+            val args = f.opt("arguments")
+            if (args is JSONObject) f.put("arguments", args.toString())
+            out.put(copy)
+        }
+        return out
     }
 
     private fun describeCall(name: String, args: JSONObject): String {
@@ -429,6 +472,14 @@ object OpenAiCompatibleClient {
             if (index > 0) onStatus("다른 모델로 재시도 중 (${if (lastCode > 0) lastCode else "연결 오류"})…")
             val body = JSONObject(bodyTemplate.toString()).put("model", model)
             var attempt = callModel(spec, apiKey, model, body)
+            // v0.2.11: 엔진이 thinking 필드를 모르는 모델(예: glm-4.5-flash)이면 400이 난다 → 그 필드만 빼고 한 번 더.
+            if (!attempt.ok && attempt.code == 400 && body.has("thinking") &&
+                attempt.reason.contains("thinking", ignoreCase = true)
+            ) {
+                onStatus("생각 모드 설정을 빼고 다시 시도 중…")
+                body.remove("thinking")
+                attempt = callModel(spec, apiKey, model, body)
+            }
             // v0.2.10: 429(한도·동시성 제한)는 한 번만 짧게 쉬었다가 같은 모델을 재시도한다.
             if (!attempt.ok && attempt.code == 429 && spec.retryOnceOn429) {
                 val waitMs = if (attempt.retryAfter > 0L) {

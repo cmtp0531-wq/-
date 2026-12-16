@@ -1,4 +1,11 @@
-# NEXUS AI Android — v0.2.10
+# NEXUS AI Android — v0.2.11
+
+## v0.2.11 변경점 (Z.ai 생각 모드 끄기 · 응답 개선)
+- **생각(thinking) 모드 끄기**: Z.ai `glm-4.7-flash`는 기본이 강제 추론이라 `max_tokens`(1024)를 추론에 다 써 버려 정답이 비거나 25초 타임아웃이 났고, 그때마다 `다른 모델로 재시도 중…` 폴백만 반복했다.
+  `OpenAiEngineSpec.disableThinking`을 추가해 Z.ai 요청에 `"thinking":{"type":"disabled"}`를 넣는다(비전 모델 `glm-4.6v-flash` 턴에는 넣지 않는다).
+- **폴백 안전장치**: 엔진이 `thinking` 필드를 모르는 모델(예: `glm-4.5-flash`)이 400을 내면 그 필드만 빼고 같은 모델로 한 번 더 시도한다.
+- **tool_calls 파싱 보강**: Z.ai가 `tool_calls[i].function.arguments`를 JSON 문자열이 아니라 객체로 보내는 경우가 있어 둘 다 읽고, 기록에 되돌려 보낼 때는 문자열로 정규화한다.
+- versionCode 14, versionName 0.2.11
 
 ## v0.2.10 변경점 (Z.ai 무료 엔진 추가)
 - **Z.ai(Zhipu GLM 국제 포털) 엔진 추가**: `https://api.z.ai/api/paas/v4/chat/completions` (OpenAI 호환).

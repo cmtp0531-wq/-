@@ -2294,7 +2294,7 @@ private fun SettingsSheet(
             )
         }
         Text(
-            "NEXUS AI · v0.2.10",
+            "NEXUS AI · v0.2.11",
             color = TEXT_DIM.copy(alpha = 0.6f),
             fontSize = 10.sp,
             modifier = Modifier.fillMaxWidth(),
