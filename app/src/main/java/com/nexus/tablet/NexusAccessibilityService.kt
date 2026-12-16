@@ -2,7 +2,6 @@ package com.nexus.tablet
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
-import android.annotation.RequiresApi
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -214,7 +213,7 @@ class NexusAccessibilityService : AccessibilityService() {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.R)
+    // API 30 미만은 captureScreenJpegBase64에서 먼저 걸러낸다(런타임 가드).
     private suspend fun takeScreenshotOrNull(): AccessibilityService.ScreenshotResult? =
         suspendCancellableCoroutine { cont ->
             try {
@@ -237,7 +236,6 @@ class NexusAccessibilityService : AccessibilityService() {
         }
 
     /** HardwareBuffer → 소프트웨어 비트맵 → 긴 변 960px 축소 → JPEG 65 → Base64. 리소스는 항상 해제한다. */
-    @RequiresApi(Build.VERSION_CODES.R)
     private fun screenshotToJpegBase64(shot: AccessibilityService.ScreenshotResult): String? {
         val buffer: HardwareBuffer = shot.hardwareBuffer
         var wrapped: Bitmap? = null
