@@ -417,7 +417,7 @@ object OpenAiCompatibleClient {
 
         var lastCode = 0
         var lastReason = ""
-        var lastModel = pref
+        var lastModel = ordered.firstOrNull() ?: preferred.trim().ifBlank { spec.defaultModel }
         var rateLimited = false
         var maxRetryAfter = 0L
         val failures = ArrayList<String>()
