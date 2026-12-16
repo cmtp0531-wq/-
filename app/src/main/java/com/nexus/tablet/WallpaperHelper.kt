@@ -77,12 +77,9 @@ object WallpaperHelper {
 
         try {
             val wm = WallpaperManager.getInstance(app)
-            val changed = wm.setBitmap(bitmap)
-            if (changed) {
-                Result(true, "배경화면을 바꿨어.", keyword)
-            } else {
-                Result(false, "배경화면을 바꾸지 못했어. 기기 설정에서 배경화면 변경이 막혀 있는지 확인해 줘.", keyword)
-            }
+            // setBitmap(Bitmap)은 SDK 35에서 반환값이 없다(Unit) — 예외 없이 끝나면 설정 성공.
+            wm.setBitmap(bitmap)
+            Result(true, "배경화면을 바꿨어.", keyword)
         } catch (e: Exception) {
             Result(false, "배경화면을 바꾸지 못했어: ${e.message ?: "알 수 없는 오류"}", keyword)
         } finally {
