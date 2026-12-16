@@ -16,12 +16,15 @@ import java.net.URL
  * v0.2.6: OpenAI 호환 chat/completions 공통 엔진.
  * v0.2.10: Z.ai 추가 + look_screen 이미지가 들어온 턴에만 쓰는 visionModels + 429 한 번 재시도.
  * v0.2.11: disableThinking(thinking.type=disabled) + tool_calls.arguments 객체/문자열 둘 다 허용.
+ * v0.2.12: 순수 텍스트 트리(tap_id) + 비전 토글(allowVision) + 기록 다이어트 + Cloudflare Workers AI.
  *
- * Groq · NVIDIA NIM · OpenRouter · Z.ai는 요청·응답 프로토콜이 완전히 같고 엔드포인트·헤더·모델 이름만 다르다.
+ * Groq · NVIDIA NIM · OpenRouter · Z.ai · Cloudflare는 요청·응답 프로토콜이 완전히 같고 엔드포인트·헤더·모델 이름만 다르다.
  * 그래서 한 번만 구현하고 엔진별 차이는 [OpenAiEngineSpec]으로 넘긴다.
  *
- * - 도구 9종(read_screen, tap, swipe, scroll, type, key, open_app, open_url, play_youtube)을
+ * - 기본 도구 10종(read_screen, tap_id, tap_text, swipe, scroll, type, key, open_app, open_url, play_youtube)을
  *   OpenAI function 스키마로 전달하고, tool_calls → 실행 → role:"tool" 응답으로 최대 10라운드 돈다.
+ *   look_screen은 allowVision(설정의 '화면 캡처(비전)' 토글, 기본 꺼짐)이 켜졌을 때만 도구 목록에 붙는다.
+ * - 좌표 tap 대신 screen.items의 id로 누르는 tap_id를 기본 클릭 도구로 노출한다.
  * - 404(모델 없음)·429(한도)·5xx·네트워크 오류는 다음 모델로 순차 폴백한다.
  * - 401(키 오류)·429(한도 초과)는 사유를 분명히 남긴다.
  */
@@ -115,10 +118,10 @@ object OpenAiCompatibleClient {
         )
         .put(
             fn(
-                "tap",
-                "화면의 좌표 (x, y)를 누른다.",
-                JSONObject().put("x", p("number")).put("y", p("number")),
-                listOf("x", "y")
+                "tap_id",
+                "screen.items 목록의 id 번호 항목을 누른다. 화면을 누를 때는 좌표 대신 항상 이 도구를 쓴다.",
+                JSONObject().put("id", p("number")),
+                listOf("id")
             )
         )
         .put(
@@ -174,7 +177,7 @@ object OpenAiCompatibleClient {
         .put(
             fn(
                 "play_youtube",
-                "유튜브에서 검색어로 영상을 찾아 검색 결과 화면을 연다. 결과의 screen에서 첫 영상을 tap 해 재생 화면까지 들어가 확인한다.",
+                "유튜브에서 검색어로 영상을 찾아 검색 결과 화면을 연다. 결과의 screen에서 첫 영상 항목 id를 tap_id로 눌러 재생 화면까지 들어가 확인한다.",
                 JSONObject().put("query", p("string")),
                 listOf("query")
             )
@@ -182,19 +185,27 @@ object OpenAiCompatibleClient {
         .put(
             fn(
                 "tap_text",
-                "화면에 보이는 글자(text 또는 설명)로 찾아 누른다. 픽셀 좌표 tap보다 정확하다.",
+                "화면에 보이는 글자(text 또는 설명)로 찾아 누른다. id를 모를 때 이름으로 누르는 보조 도구다.",
                 JSONObject().put("text", p("string")),
                 listOf("text")
             )
         )
-        .put(
-            fn(
-                "look_screen",
-                "지금 화면을 이미지로 직접 본다. 글자(screen.items)만으로 알 수 없을 때만 드물게 쓴다 — 아이콘만 있는 버튼, 영상 썸네일, 이미지 안의 내용.",
-                JSONObject(),
-                emptyList()
-            )
-        )
+
+    /** v0.2.12: 설정에서 '화면 캡처(비전)'를 켰을 때만 도구 목록에 넣는다(기본 꺼짐 = 순수 텍스트 트리). */
+    private val LOOK_SCREEN_TOOL: JSONObject = fn(
+        "look_screen",
+        "지금 화면을 이미지로 직접 본다. 글자(screen.items)만으로 알 수 없을 때만 드물게 쓴다 — 아이콘만 있는 버튼, 영상 썸네일, 이미지 안의 내용.",
+        JSONObject(),
+        emptyList()
+    )
+
+    /** 비전 토글이 꺼져 있으면 look_screen을 아예 싣지 않는다. 켜져 있을 때만 맨 뒤에 붙인다. */
+    private fun toolsFor(allowVision: Boolean): JSONArray {
+        val arr = JSONArray()
+        for (i in 0 until TOOLS.length()) arr.put(TOOLS.get(i))
+        if (allowVision) arr.put(LOOK_SCREEN_TOOL)
+        return arr
+    }
 
     // ------------------------------------------------------------------ 에이전트 루프
 
@@ -206,6 +217,8 @@ object OpenAiCompatibleClient {
         history: MutableList<JSONObject>,
         userText: String,
         onStatus: (String) -> Unit = {},
+        /** v0.2.12: 설정의 화면 캡처(비전) 토글. false면 look_screen 도구도 캡처도 쓰지 않는다. */
+        allowVision: Boolean = false,
         /** v0.2.9 look_screen용 캡처 공급자. 실패·미지원이면 null을 돌려준다. */
         capture: (suspend () -> String?)? = null,
         executor: suspend (String, JSONObject) -> JSONObject
@@ -225,18 +238,23 @@ object OpenAiCompatibleClient {
 
         repeat(MAX_ROUNDS) {
             onStatus("생각 중…")
+            // v0.2.12 기록 다이어트: 오래된 tool 결과의 items를 {"ok": true}로 줄이고,
+            // 비전이 꺼져 있으면 남아 있는 화면 캡처 이미지 메시지도 빼서 보낸다.
+            dietHistory(history)
+            if (!allowVision) stripImages(history)
             val messages = JSONArray()
             messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
             for (h in history) messages.put(h)
 
             // v0.2.10: look_screen 이미지가 기록에 들어 있으면 그 엔진의 비전 모델(예: Z.ai glm-4.6v-flash)로 보낸다.
-            val useVision = spec.visionModels.isNotEmpty() && hasImageInput(history)
+            // v0.2.12: 비전 토글이 꺼져 있으면 이미지도 비전 모델 전환도 쓰지 않는다.
+            val useVision = allowVision && spec.visionModels.isNotEmpty() && hasImageInput(history)
             val preferredModel = if (useVision) spec.visionModels.first() else lastModel
 
             val body = JSONObject()
                 .put("model", preferredModel)
                 .put("messages", messages)
-                .put("tools", TOOLS)
+                .put("tools", toolsFor(allowVision))
                 .put("tool_choice", "auto")
                 .put("temperature", 0.2)
                 .put(spec.maxTokensField, MAX_TOKENS)
@@ -281,19 +299,26 @@ object OpenAiCompatibleClient {
                     onStatus(statusFor(name, args))
                     var imageBase64: String? = null
                     val result = if (name == "look_screen") {
-                        imageBase64 = try {
-                            capture?.invoke()
-                        } catch (e: Exception) {
-                            null
-                        }
-                        if (imageBase64.isNullOrBlank()) {
+                        if (!allowVision) {
                             JSONObject().put(
                                 "error",
-                                "화면 캡처를 하지 못했어(미지원 기기이거나 보안 화면). screen.items 글자 정보로 계속 진행해."
+                                "화면 캡처(비전)가 꺼져 있어. screen.items의 id로 tap_id(id)를 써서 진행해."
                             )
                         } else {
-                            JSONObject().put("ok", true)
-                                .put("note", "방금 찍은 화면을 이미지로 첨부했어. 이미지를 보고 다음 행동을 정해.")
+                            imageBase64 = try {
+                                capture?.invoke()
+                            } catch (e: Exception) {
+                                null
+                            }
+                            if (imageBase64.isNullOrBlank()) {
+                                JSONObject().put(
+                                    "error",
+                                    "화면 캡처를 하지 못했어(미지원 기기이거나 보안 화면). screen.items 글자 정보로 계속 진행해."
+                                )
+                            } else {
+                                JSONObject().put("ok", true)
+                                    .put("note", "방금 찍은 화면을 이미지로 첨부했어. 이미지를 보고 다음 행동을 정해.")
+                            }
                         }
                     } else {
                         try {
@@ -380,6 +405,7 @@ object OpenAiCompatibleClient {
     private fun describeCall(name: String, args: JSONObject): String {
         val extra = when (name) {
             "read_screen" -> "화면 읽기"
+            "tap_id" -> "id " + args.optInt("id", -1)
             "tap" -> "(" + args.optInt("x") + ", " + args.optInt("y") + ")"
             "swipe" -> "밀기"
             "scroll" -> args.optString("direction")
@@ -400,6 +426,7 @@ object OpenAiCompatibleClient {
         "read_screen" -> "화면 보는 중…"
         "open_app" -> "'" + args.optString("app", args.optString("text")).take(16) + "' 여는 중…"
         "open_url" -> "주소 여는 중…"
+        "tap_id" -> "id " + args.optInt("id", -1) + " 누르는 중…"
         "tap" -> "(" + args.optInt("x") + ", " + args.optInt("y") + ") 누르는 중…"
         "swipe" -> "밀어 넘기는 중…"
         "scroll" -> when (args.optString("direction").lowercase()) {
@@ -424,6 +451,55 @@ object OpenAiCompatibleClient {
 
     private fun isPlainUser(message: JSONObject): Boolean =
         message.optString("role") == "user" && message.has("content")
+
+    /**
+     * v0.2.12 기록 다이어트: 매 턴 보내기 전에 가장 최근 tool 결과만 items를 남기고,
+     * 그보다 오래된 tool 결과는 {"ok": true}로 줄인다(오류였으면 짧은 error만 남김).
+     * 지난 화면 덤프가 매 턴 컨텍스트를 불려 추론을 느리게 하지 않게 한다.
+     */
+    private fun dietHistory(history: MutableList<JSONObject>) {
+        var lastTool = -1
+        for (i in history.indices) {
+            if (history[i].optString("role") == "tool") lastTool = i
+        }
+        if (lastTool <= 0) return
+        for (i in 0 until lastTool) {
+            val msg = history[i]
+            if (msg.optString("role") != "tool") continue
+            val old = try {
+                JSONObject(msg.optString("content"))
+            } catch (e: Exception) {
+                null
+            } ?: continue
+            if (!old.has("items") && !old.has("screen") && !old.has("steps") && !old.has("error")) continue
+            val slim = JSONObject()
+            if (!old.optBoolean("ok", true) || old.has("error")) {
+                slim.put("ok", old.optBoolean("ok", false))
+                old.optString("error").takeIf { it.isNotBlank() }?.let { slim.put("error", it.take(160)) }
+            } else {
+                slim.put("ok", true)
+            }
+            msg.put("content", slim.toString())
+        }
+    }
+
+    /** v0.2.12: 비전이 꺼져 있으면 기록에 남아 있는 화면 캡처 이미지 메시지도 빼고 보낸다(클라우드로 이미지가 가지 않게). */
+    private fun stripImages(history: MutableList<JSONObject>) {
+        for (msg in history) {
+            if (msg.optString("role") != "user") continue
+            val content = msg.opt("content")
+            if (content !is JSONArray) continue
+            var hasImage = false
+            for (i in 0 until content.length()) {
+                val part = content.optJSONObject(i) ?: continue
+                if (part.optString("type") == "image_url") {
+                    hasImage = true
+                    break
+                }
+            }
+            if (hasImage) msg.put("content", "(이전 화면 캡처는 비전이 꺼져 있어 생략됨)")
+        }
+    }
 
     /** v0.2.10: 보낼 기록에 look_screen이 붙인 image_url(content JSONArray)이 들어 있는지. */
     private fun hasImageInput(history: List<JSONObject>): Boolean {
@@ -593,7 +669,9 @@ object OpenAiCompatibleClient {
 
     private fun errorMessage(raw: String): String {
         val parsed = try {
-            JSONObject(raw).optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+            val obj = JSONObject(raw)
+            obj.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+                ?: obj.optJSONArray("errors")?.optJSONObject(0)?.optString("message")?.takeIf { it.isNotBlank() }
         } catch (e: Exception) {
             null
         }

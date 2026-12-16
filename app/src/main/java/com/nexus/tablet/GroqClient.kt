@@ -39,6 +39,8 @@ object GroqClient {
         history: MutableList<JSONObject>,
         userText: String,
         onStatus: (String) -> Unit = {},
+        allowVision: Boolean = false,
+        capture: (suspend () -> String?)? = null,
         executor: suspend (String, JSONObject) -> JSONObject
     ): OpenAiCompatibleClient.AgentResult = OpenAiCompatibleClient.runAgent(
         spec = SPEC,
@@ -48,6 +50,8 @@ object GroqClient {
         history = history,
         userText = userText,
         onStatus = onStatus,
+        allowVision = allowVision,
+        capture = capture,
         executor = executor
     )
 }

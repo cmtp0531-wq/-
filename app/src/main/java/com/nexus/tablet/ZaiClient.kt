@@ -56,6 +56,8 @@ object ZaiClient {
         history: MutableList<JSONObject>,
         userText: String,
         onStatus: (String) -> Unit = {},
+        /** v0.2.12: 설정의 화면 캡처(비전) 토글. 기본 꺼짐(순수 텍스트 트리). */
+        allowVision: Boolean = false,
         /** v0.2.10 look_screen용 캡처 공급자. 실패·미지원이면 null을 돌려준다. */
         capture: (suspend () -> String?)? = null,
         executor: suspend (String, JSONObject) -> JSONObject
@@ -67,6 +69,7 @@ object ZaiClient {
         history = history,
         userText = userText,
         onStatus = onStatus,
+        allowVision = allowVision,
         capture = capture,
         executor = executor
     )

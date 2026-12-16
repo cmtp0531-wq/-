@@ -70,6 +70,7 @@ class NexusAccessibilityService : AccessibilityService() {
             "open_app" to 550L,
             "open_url" to 1000L,
             "tap" to 220L,
+            "tap_id" to 220L,
             "tap_text" to 220L,
             "swipe" to 260L,
             "scroll" to 260L,
@@ -137,6 +138,12 @@ class NexusAccessibilityService : AccessibilityService() {
     private var cursor: CursorOverlay? = null
     private var hud: HudOverlay? = null
 
+    /** v0.2.12: tap_id가 쓰는 화면 항목 캐시(1번부터 순서대로). 화면을 읽을 때마다 통째로 새로 채운다. */
+    class ScreenTarget(val rect: Rect, val label: String)
+
+    @Volatile
+    private var tapTargets: Map<Int, ScreenTarget> = emptyMap()
+
     /** v0.2.8: 에이전트가 지금 작업 중인지. 앱이 앞에 있으면 HUD 대신 ChatScreen 알약만 보인다. */
     private var agentBusy = false
 
@@ -173,7 +180,10 @@ class NexusAccessibilityService : AccessibilityService() {
 
     // ---------------------------------------------------------------- 읽기
 
-    /** 현재 화면의 클릭 가능/글자 있는 노드를 {t, x, y, tap} 목록(최대 60개)으로 돌려준다. */
+    /**
+     * v0.2.12: 현재 화면의 조작 가능/글자 있는 노드를 {id, t, click, edit, scroll} 목록(최대 60개)으로 돌려준다.
+     * 좌표(x,y)는 싣지 않고 id만 준다. 누를 때는 tapById(id)가 이때 캐시해 둔 Rect로 정확히 누른다.
+     */
     fun readScreenJson(): JSONObject {
         val root = rootInActiveWindow
             ?: return JSONObject().put("error", "화면을 읽지 못했어. 지금 앱이 화면 읽기를 막고 있을 수 있어.")
@@ -282,10 +292,13 @@ class NexusAccessibilityService : AccessibilityService() {
     private fun collectScreen(root: AccessibilityNodeInfo): JSONArray {
         val out = JSONArray()
         val seen = HashSet<String>()
-        collectNodes(root, out, seen, 0, MAX_ACTION_ITEMS, true)
+        val targets = LinkedHashMap<Int, ScreenTarget>()
+        collectNodes(root, out, seen, targets, 0, MAX_ACTION_ITEMS, true)
         if (out.length() < MAX_ITEMS) {
-            collectNodes(root, out, seen, 0, MAX_ITEMS, false)
+            collectNodes(root, out, seen, targets, 0, MAX_ITEMS, false)
         }
+        // 이번에 읽은 화면의 id→Rect 캐시로 통째로 교체한다(다른 스레드에서 읽어도 안전).
+        tapTargets = targets
         return out
     }
 
@@ -293,6 +306,7 @@ class NexusAccessibilityService : AccessibilityService() {
         node: AccessibilityNodeInfo?,
         out: JSONArray,
         seen: MutableSet<String>,
+        targets: MutableMap<Int, ScreenTarget>,
         depth: Int,
         limit: Int,
         actionablePass: Boolean
@@ -302,11 +316,11 @@ class NexusAccessibilityService : AccessibilityService() {
         // 1패스는 조작 노드만, 2패스는 조작이 아닌 글자 노드만 맡는다(중복 방지는 seen이 한다).
         if (actionable == actionablePass) {
             val label = labelOf(node, deep = actionable)
-            if (label != null) putItem(node, label, out, seen)
+            if (label != null) putItem(node, label, out, seen, targets)
         }
         for (i in 0 until node.childCount) {
             if (out.length() >= limit) return
-            collectNodes(node.getChild(i), out, seen, depth + 1, limit, actionablePass)
+            collectNodes(node.getChild(i), out, seen, targets, depth + 1, limit, actionablePass)
         }
     }
 
@@ -330,12 +344,17 @@ class NexusAccessibilityService : AccessibilityService() {
         return null
     }
 
-    /** 화면 안에 보이는 노드만 {t, x, y, tap}으로 넣는다. 같은 글자·좌표는 한 번만. */
+    /**
+     * 화면 안에 보이는 노드만 v0.2.12 다이어트 형식 {id, t, click, edit, scroll}으로 넣는다.
+     * id는 1부터 순서대로 매기고, 그 id의 화면 좌표(Rect)는 tapTargets에 차례로 캐시한다.
+     * 같은 글자·좌표는 한 번만. 좌표 x/y는 AI에 보내지 않는다(좌표 계산 금지).
+     */
     private fun putItem(
         node: AccessibilityNodeInfo,
         label: String,
         out: JSONArray,
-        seen: MutableSet<String>
+        seen: MutableSet<String>,
+        targets: MutableMap<Int, ScreenTarget>
     ) {
         val rect = Rect()
         node.getBoundsInScreen(rect)
@@ -347,13 +366,13 @@ class NexusAccessibilityService : AccessibilityService() {
         val cx = rect.centerX()
         val cy = rect.centerY()
         if (!seen.add("$text|$cx|$cy")) return
-        out.put(
-            JSONObject()
-                .put("t", text)
-                .put("x", cx)
-                .put("y", cy)
-                .put("tap", node.isClickable || node.isEditable)
-        )
+        val id = out.length() + 1
+        val item = JSONObject().put("id", id).put("t", text)
+        if (node.isClickable || node.isEditable) item.put("click", true)
+        if (node.isEditable) item.put("edit", true)
+        if (node.isScrollable) item.put("scroll", true)
+        out.put(item)
+        targets[id] = ScreenTarget(Rect(rect), text)
     }
 
     // ---------------------------------------------------------------- 화면 오버레이
@@ -415,6 +434,40 @@ class NexusAccessibilityService : AccessibilityService() {
         }
         if (best == null && node.isClickable && node.isVisibleToUser) best = node
         return best
+    }
+
+    /**
+     * v0.2.12 tap_id: AI가 고른 screen.items의 id 번호를 누른다.
+     * collectScreen()이 readScreenJson()/snapshot()마다 새로 채워 둔 id→Rect 캐시에서 찾아
+     * 그 중심점의 가장 안쪽 클릭 가능 노드에 ACTION_CLICK을 보내고, 실패하면 제스처 탭으로 떨어진다.
+     * 커서를 그 자리에 보여 주고, includeScreen이면 UI가 바뀔 시간만큼 기다린 뒤 최신 screen을 붙여 돌려준다.
+     */
+    suspend fun tapById(id: Int, includeScreen: Boolean = true): JSONObject {
+        val started = SystemClock.elapsedRealtime()
+        val target = tapTargets[id]
+            ?: return err("화면 항목 id=$id 를 찾지 못했어. 최신 screen.items의 id를 다시 확인해.")
+        val cx = target.rect.centerX()
+        val cy = target.rect.centerY()
+        cursor?.show(cx, cy)
+        val hit = findClickableAt(rootInActiveWindow, cx, cy, 0)
+        val nodeClicked = hit != null && hit.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val tapped = if (!nodeClicked) tap(cx, cy) else false
+        val clicked = nodeClicked || tapped
+        val out = JSONObject()
+            .put("ok", clicked)
+            .put("id", id)
+            .put("matched", target.label)
+            .put("by", if (nodeClicked) "node_click" else if (tapped) "gesture" else "none")
+        if (!clicked) {
+            out.put("error", "id=$id '${target.label}'를 눌렀지만 반응이 없어. 최신 screen.items에서 다른 id를 골라 봐.")
+        }
+        if (!includeScreen) return out
+        val wait = ACTION_WAIT["tap_id"] ?: 220L
+        val spent = SystemClock.elapsedRealtime() - started
+        if (spent < wait) delay(wait - spent)
+        out.put("screen", snapshot())
+        out.put("waited_ms", wait)
+        return out
     }
 
     /**
@@ -887,7 +940,7 @@ class NexusAccessibilityService : AccessibilityService() {
                     .put("ok", true)
                     .put("app", "YouTube")
                     .put("query", q)
-                    .put("note", "유튜브 검색 결과 화면을 열었어. screen.items에서 첫 번째 영상(제목/썸네일)을 tap 해서 재생 화면까지 들어간 걸 확인해.")
+                    .put("note", "유튜브 검색 결과 화면을 열었어. screen.items에서 첫 번째 영상(제목/썸네일) 항목의 id를 골라 tap_id(id)로 눌러 재생 화면까지 들어간 걸 확인해.")
             } catch (e: Exception) {
                 // 다음 방법으로
             }
@@ -925,6 +978,16 @@ class NexusAccessibilityService : AccessibilityService() {
         val started = SystemClock.elapsedRealtime()
         val result = try {
             when (action) {
+                // v0.2.12: 화면 항목 id로 누르기 — 좌표 계산 없이 정확하다. 결과에 screen까지 붙여 바로 돌려준다.
+                "tap_id" -> {
+                    val id = when {
+                        args.has("id") -> args.optInt("id", -1)
+                        args.has("tap_id") -> args.optInt("tap_id", -1)
+                        else -> -1
+                    }
+                    if (id < 0) return err("tap_id에는 id가 필요해. screen.items의 id를 넣어 줘.")
+                    return tapById(id, includeScreen)
+                }
                 "tap" -> {
                     if (!args.has("x") || !args.has("y")) return err("tap에는 x, y가 필요해.")
                     ok(tap(args.optInt("x"), args.optInt("y")))

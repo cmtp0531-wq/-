@@ -103,6 +103,7 @@ object GeminiClient {
             "properties",
             props(
                 "action" to obj("STRING"),
+                "id" to obj("NUMBER"),
                 "x" to obj("NUMBER"),
                 "y" to obj("NUMBER"),
                 "x2" to obj("NUMBER"),
@@ -116,86 +117,102 @@ object GeminiClient {
             )
         )
 
-    private val TOOLS: JSONArray = JSONArray().put(
-        JSONObject().put(
-            "functionDeclarations", JSONArray()
+    /** v0.2.12: 순수 텍스트 트리 기본 도구. 화면은 items의 id 번호로 tap_id(또는 device_action action='tap_id')를 써서 누른다. */
+    private val BASE_DECLARATIONS: JSONArray = JSONArray()
+        .put(
+            JSONObject()
+                .put("name", "read_screen")
                 .put(
-                    JSONObject()
-                        .put("name", "read_screen")
-                        .put(
-                            "description",
-                            "지금 화면을 다시 읽는다. device_action 결과에 이미 최신 화면(screen)이 들어 있으므로, 화면이 바뀌었는지 더 볼 때만 쓴다."
-                        )
-                        .put("parameters", schema(props(), emptyList()))
+                    "description",
+                    "지금 화면을 다시 읽는다. device_action 결과에 이미 최신 화면(screen)이 들어 있으므로, 화면이 바뀌었는지 더 볼 때만 쓴다."
+                )
+                .put("parameters", schema(props(), emptyList()))
+        )
+        .put(
+            JSONObject()
+                .put("name", "tap_id")
+                .put(
+                    "description",
+                    "screen.items 목록의 id 번호 항목을 누른다. 화면을 누를 때는 좌표 대신 항상 이 도구를 쓴다. 결과에 최신 screen(items)이 함께 들어 있다."
+                )
+                .put("parameters", schema(props("id" to obj("NUMBER")), listOf("id")))
+        )
+        .put(
+            JSONObject()
+                .put("name", "device_action")
+                .put(
+                    "description",
+                    "태블릿 조작. action: tap_id(id: screen.items의 id 번호로 누르기 — 기본, 좌표 계산 없음) " +
+                        "tap_text(text: 화면에 보이는 글자로 찾아 누르기) " +
+                        "swipe(x,y,x2,y2) scroll(direction: up/down/left/right) " +
+                        "type(text, submit=true면 입력 뒤 검색·전송까지) key(name: back/home/recents/enter) " +
+                        "open_app(app: 앱 이름·줄임말·패키지명) open_url(text: 주소) play_youtube(query: 유튜브 검색 결과 열기). " +
+                        "이어서 할 동작이 2~5개로 정해져 있으면 steps=[{action, id, text, ...}]에 넣어 한 번에 보내라(순서대로 실행 뒤 마지막에 화면 한 번). " +
+                        "실행 결과에는 곧바로 최신 화면(screen.items)이 함께 들어 있다. 화면이 늦게 바뀌어 보일 때만 wait(ms)를 줘서 더 기다린다."
                 )
                 .put(
-                    JSONObject()
-                        .put("name", "look_screen")
-                        .put(
-                            "description",
-                            "지금 화면을 이미지로 직접 본다. 글자(screen.items)만으로는 알 수 없을 때만 드물게 쓴다 — 아이콘만 있는 버튼, 영상 썸네일이 어느 것인지, 이미지 안의 내용. 평소에는 read_screen이나 device_action 결과의 screen으로 판단해."
-                        )
-                        .put("parameters", schema(props(), emptyList()))
-                )
-                .put(
-                    JSONObject()
-                        .put("name", "device_action")
-                        .put(
-                            "description",
-                            "태블릿 조작. action: tap(x,y) tap_text(text: 화면에 보이는 글자로 찾아 누르기 — 좌표보다 정확) " +
-                                "swipe(x,y,x2,y2) scroll(direction: up/down/left/right) " +
-                                "type(text, submit=true면 입력 뒤 검색·전송까지) key(name: back/home/recents/enter) " +
-                                "open_app(app: 앱 이름·줄임말·패키지명) open_url(text: 주소) play_youtube(query: 유튜브 검색 결과 열기). " +
-                                "이어서 할 동작이 2~5개로 정해져 있으면 steps=[{action, text, ...}]에 넣어 한 번에 보내라(순서대로 실행 뒤 마지막에 화면 한 번). " +
-                                "실행 결과에는 곧바로 최신 화면(screen.items)이 함께 들어 있다. 화면이 늦게 바뀌어 보일 때만 wait(ms)를 줘서 더 기다린다."
-                        )
-                        .put(
-                            "parameters",
-                            schema(
-                                props(
-                                    "action" to obj("STRING"),
-                                    "x" to obj("NUMBER"),
-                                    "y" to obj("NUMBER"),
-                                    "x2" to obj("NUMBER"),
-                                    "y2" to obj("NUMBER"),
-                                    "direction" to obj("STRING"),
-                                    "text" to obj("STRING"),
-                                    "name" to obj("STRING"),
-                                    "app" to obj("STRING"),
-                                    "query" to obj("STRING"),
-                                    "submit" to obj("BOOLEAN"),
-                                    "wait" to obj("NUMBER"),
-                                    "steps" to JSONObject().put("type", "ARRAY")
-                                        .put("description", "최대 5개 동작을 220ms 간격으로 순서대로 실행")
-                                        .put("items", STEP_ITEM_SCHEMA)
-                                ),
-                                listOf("action")
-                            )
-                        )
-                )
-                .put(
-                    JSONObject()
-                        .put("name", "play_youtube")
-                        .put(
-                            "description",
-                            "유튜브에서 검색어로 영상을 찾아 검색 결과 화면을 연다. 결과의 screen에서 첫 영상을 tap 해 재생 화면까지 들어가 확인한다."
-                        )
-                        .put("parameters", schema(props("query" to obj("STRING")), listOf("query")))
-                )
-                .put(
-                    JSONObject()
-                        .put("name", "set_timer")
-                        .put("description", "타이머를 설정하고 끝나면 음성으로 알린다")
-                        .put("parameters", schema(props("seconds" to obj("NUMBER")), listOf("seconds")))
-                )
-                .put(
-                    JSONObject()
-                        .put("name", "get_time")
-                        .put("description", "현재 날짜와 시간")
-                        .put("parameters", schema(props(), emptyList()))
+                    "parameters",
+                    schema(
+                        props(
+                            "action" to obj("STRING"),
+                            "id" to obj("NUMBER"),
+                            "x" to obj("NUMBER"),
+                            "y" to obj("NUMBER"),
+                            "x2" to obj("NUMBER"),
+                            "y2" to obj("NUMBER"),
+                            "direction" to obj("STRING"),
+                            "text" to obj("STRING"),
+                            "name" to obj("STRING"),
+                            "app" to obj("STRING"),
+                            "query" to obj("STRING"),
+                            "submit" to obj("BOOLEAN"),
+                            "wait" to obj("NUMBER"),
+                            "steps" to JSONObject().put("type", "ARRAY")
+                                .put("description", "최대 5개 동작을 220ms 간격으로 순서대로 실행")
+                                .put("items", STEP_ITEM_SCHEMA)
+                        ),
+                        listOf("action")
+                    )
                 )
         )
-    )
+        .put(
+            JSONObject()
+                .put("name", "play_youtube")
+                .put(
+                    "description",
+                    "유튜브에서 검색어로 영상을 찾아 검색 결과 화면을 연다. 결과의 screen에서 첫 영상 항목 id를 tap_id로 눌러 재생 화면까지 들어가 확인한다."
+                )
+                .put("parameters", schema(props("query" to obj("STRING")), listOf("query")))
+        )
+        .put(
+            JSONObject()
+                .put("name", "set_timer")
+                .put("description", "타이머를 설정하고 끝나면 음성으로 알린다")
+                .put("parameters", schema(props("seconds" to obj("NUMBER")), listOf("seconds")))
+        )
+        .put(
+            JSONObject()
+                .put("name", "get_time")
+                .put("description", "현재 날짜와 시간")
+                .put("parameters", schema(props(), emptyList()))
+        )
+
+    /** v0.2.12: 설정에서 '화면 캡처(비전)'를 켰을 때만 도구 선언에 넣는다(기본 꺼짐 = 순수 텍스트 트리). */
+    private val LOOK_SCREEN_DECL: JSONObject = JSONObject()
+        .put("name", "look_screen")
+        .put(
+            "description",
+            "지금 화면을 이미지로 직접 본다. 글자(screen.items)만으로는 알 수 없을 때만 드물게 쓴다 — 아이콘만 있는 버튼, 영상 썸네일이 어느 것인지, 이미지 안의 내용. 평소에는 read_screen이나 device_action 결과의 screen으로 판단해."
+        )
+        .put("parameters", schema(props(), emptyList()))
+
+    /** 비전 토글이 꺼져 있으면 look_screen 선언을 아예 싣지 않는다. */
+    private fun toolsFor(allowVision: Boolean): JSONArray {
+        val decls = JSONArray()
+        for (i in 0 until BASE_DECLARATIONS.length()) decls.put(BASE_DECLARATIONS.get(i))
+        if (allowVision) decls.put(LOOK_SCREEN_DECL)
+        return JSONArray().put(JSONObject().put("functionDeclarations", decls))
+    }
 
     // ------------------------------------------------------------------ 에이전트 루프
 
@@ -209,6 +226,8 @@ object GeminiClient {
         history: MutableList<JSONObject>,
         userText: String,
         onStatus: (String) -> Unit = {},
+        /** v0.2.12: 설정의 화면 캡처(비전) 토글. false면 look_screen 선언도 캡처도 쓰지 않는다. */
+        allowVision: Boolean = false,
         /** v0.2.9 look_screen용 캡처 공급자. 실패·미지원이면 null을 돌려준다. */
         capture: (suspend () -> String?)? = null,
         executor: suspend (String, JSONObject) -> JSONObject
@@ -228,13 +247,16 @@ object GeminiClient {
 
         repeat(MAX_ROUNDS) {
             onStatus("생각 중…")
+            // v0.2.12 기록 다이어트: 오래된 functionResponse의 items를 {"ok": true}로 줄이고,
+            // 비전이 꺼져 있으면 남아 있는 inlineData 이미지도 뺀다.
+            dietHistory(history, allowVision)
             val contents = JSONArray()
             for (h in history) contents.put(h)
 
             val body = JSONObject()
                 .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
                 .put("contents", contents)
-                .put("tools", TOOLS)
+                .put("tools", toolsFor(allowVision))
             applyThinkingConfig(body)
 
             val attempt = callWithFallback(key, body, onStatus)
@@ -281,25 +303,32 @@ object GeminiClient {
                 notes.add(describeCall(name, args))
                 onStatus(statusFor(name, args))
                 val result = if (name == "look_screen") {
-                    val base64 = try {
-                        capture?.invoke()
-                    } catch (e: Exception) {
-                        null
-                    }
-                    if (base64.isNullOrBlank()) {
+                    if (!allowVision) {
                         JSONObject().put(
                             "error",
-                            "화면 캡처를 하지 못했어(미지원 기기이거나 보안 화면). screen.items 글자 정보로 계속 진행해."
+                            "화면 캡처(비전)가 꺼져 있어. screen.items의 id로 tap_id(id)를 써서 진행해."
                         )
                     } else {
-                        imageParts.put(
+                        val base64 = try {
+                            capture?.invoke()
+                        } catch (e: Exception) {
+                            null
+                        }
+                        if (base64.isNullOrBlank()) {
                             JSONObject().put(
-                                "inlineData",
-                                JSONObject().put("mimeType", "image/jpeg").put("data", base64)
+                                "error",
+                                "화면 캡처를 하지 못했어(미지원 기기이거나 보안 화면). screen.items 글자 정보로 계속 진행해."
                             )
-                        )
-                        JSONObject().put("ok", true)
-                            .put("note", "방금 찍은 화면을 이미지로 첨부했어. 이미지를 보고 다음 행동을 정해.")
+                        } else {
+                            imageParts.put(
+                                JSONObject().put(
+                                    "inlineData",
+                                    JSONObject().put("mimeType", "image/jpeg").put("data", base64)
+                                )
+                            )
+                            JSONObject().put("ok", true)
+                                .put("note", "방금 찍은 화면을 이미지로 첨부했어. 이미지를 보고 다음 행동을 정해.")
+                        }
                     }
                 } else {
                     try {
@@ -336,6 +365,7 @@ object GeminiClient {
             "play_youtube" -> args.optString("query")
             "set_timer" -> args.optInt("seconds", 0).toString() + "초"
             "read_screen" -> "화면 읽기"
+            "tap_id" -> "id " + args.optInt("id", -1)
             "look_screen" -> "화면 캡처"
             "get_time" -> "시간"
             else -> ""
@@ -346,11 +376,13 @@ object GeminiClient {
     /** UI에 바로 보여 줄 진행 문구("유튜브 여는 중…" 등). */
     private fun statusFor(name: String, args: JSONObject): String = when (name) {
         "read_screen" -> "화면 보는 중…"
+        "tap_id" -> "id " + args.optInt("id", -1) + " 누르는 중…"
         "look_screen" -> "화면 캡처하는 중…"
         "get_time" -> "시간 확인 중…"
         "set_timer" -> "타이머 맞추는 중…"
         "play_youtube" -> "유튜브에서 '" + args.optString("query").take(16) + "' 찾는 중…"
         "device_action" -> when (args.optString("action").lowercase()) {
+            "tap_id" -> "id " + args.optInt("id", -1) + " 누르는 중…"
             "open_app" -> "'" + args.optString("app", args.optString("text")).take(16) + "' 여는 중…"
             "open_url" -> "주소 여는 중…"
             "tap" -> "(" + args.optInt("x") + ", " + args.optInt("y") + ") 누르는 중…"
@@ -367,6 +399,48 @@ object GeminiClient {
             else -> "조작하는 중…"
         }
         else -> "처리 중…"
+    }
+
+    /**
+     * v0.2.12 기록 다이어트: 가장 최근 tool 응답(가장 마지막 functionResponse가 든 턴)만 items를 남기고,
+     * 그보다 오래된 functionResponse의 response는 {"ok": true}로 줄여 매 턴 컨텍스트가 커지지 않게 한다.
+     * 비전이 꺼져 있으면 남아 있는 inlineData 이미지도 뺀다.
+     */
+    private fun dietHistory(history: MutableList<JSONObject>, allowVision: Boolean) {
+        var lastTool = -1
+        for (i in history.indices) {
+            val parts = history[i].optJSONArray("parts") ?: continue
+            for (j in 0 until parts.length()) {
+                val part = parts.optJSONObject(j) ?: continue
+                if (part.has("functionResponse")) {
+                    lastTool = i
+                    break
+                }
+            }
+        }
+        for (i in history.indices) {
+            val parts = history[i].optJSONArray("parts") ?: continue
+            for (j in 0 until parts.length()) {
+                val part = parts.optJSONObject(j) ?: continue
+                if (part.has("inlineData") && !allowVision) {
+                    part.remove("inlineData")
+                    part.remove("mimeType")
+                    part.put("text", "(이전 화면 캡처는 비전이 꺼져 있어 생략됨)")
+                }
+                if (i < lastTool && part.has("functionResponse")) {
+                    val fr = part.optJSONObject("functionResponse") ?: continue
+                    val old = fr.optJSONObject("response")
+                    val slim = JSONObject()
+                    if (old != null && (!old.optBoolean("ok", true) || old.has("error"))) {
+                        slim.put("ok", old.optBoolean("ok", false))
+                        old.optString("error").takeIf { it.isNotBlank() }?.let { slim.put("error", it.take(160)) }
+                    } else {
+                        slim.put("ok", true)
+                    }
+                    fr.put("response", slim)
+                }
+            }
+        }
     }
 
     /** 도구 호출과 응답 짝이 깨지지 않도록, 앞에서부터 user 텍스트 발화가 나올 때까지 잘라낸다. */

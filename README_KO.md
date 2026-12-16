@@ -1,4 +1,22 @@
-# NEXUS AI Android — v0.2.11
+# NEXUS AI Android — v0.2.12
+
+## v0.2.12 변경점 (순수 텍스트 트리 tap_id · Cloudflare Workers AI 추가)
+- **순수 Accessibility Tree + `tap_id` (좌표 계산 없음, 이미지 없음)**:
+  - 화면 항목을 `{id, t, click/edit/scroll}` 초경량 형식(최대 60개)으로만 돌려준다. 좌표 x/y는 AI에 보내지 않는다.
+  - `NexusAccessibilityService.collectScreen()`이 1번부터 순서대로 `id`를 매기고, 그 순간의 `id → Rect`를 스레드 안전하게 캐시한다(`readScreenJson()`/`snapshot()`마다 갱신).
+  - `tapById(id)`는 캐시된 Rect의 중심을 `findClickableAt(...) + ACTION_CLICK`으로 누르고, 실패하면 제스처 탭으로 폴백한다. 커서를 그 자리에 보여주고 `{ok, id, matched, by, screen}`을 돌려준다.
+  - 도구 목록에 `tap_id(id)`를 기본 클릭 도구로 추가(좌표 `tap` 도구는 제거, `tap_text`는 보조로 유지).
+  - 시스템 프롬프트: “화면을 누를 때는 반드시 items의 id 번호로 tap_id(id)를 써라. 좌표 계산하지 마라.”
+- **기록 다이어트**: API로 보내기 전에 오래된 `tool`(OpenAI 호환) / `functionResponse`(Gemini) 결과의 `items`를 `{"ok": true}`로 줄이고, 가장 최근 결과만 화면을 유지한다.
+- **화면 캡처(비전) 토글**: 설정 → `화면 인식`의 “화면 캡처(비전) 사용” 스위치(SharedPreferences `use_vision_capture`, 기본 `false`).
+  - 끄면(기본) `look_screen` 도구를 OpenAI 호환/Gemini 요청에서 필터링하고 캡처 공급자를 넘기지 않아 이미지가 클라우드로 전혀 가지 않는다.
+  - 켜면 `look_screen` 도구와 화면 캡처가 이전 v0.2.11처럼 동작한다(Z.ai는 이미지 턴에 `glm-4.6v-flash` 자동 전환).
+- **Cloudflare Workers AI 엔진 추가 (`CloudflareClient.kt`)**:
+  - OpenAI 호환 `https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1/chat/completions`.
+  - 설정에 `Cloudflare` 탭(Account ID · API Token · 모델, SharedPreferences `cf_account_id`, `cf_key`, `cf_model`), 상단 알약 `NEXUS · Cloudflare`.
+  - 무료 티어(하루 10,000 Neurons) 기본 `@cf/zai-org/glm-4.7-flash` → `@cf/google/gemma-4-26b-a4b-it` → `@cf/openai/gpt-oss-20b` → `@cf/meta/llama-3.3-70b-instruct-fp8-fast` 순차 폴백.
+  - 브리프의 `@cf/meta/llama-3.1-8b-instruct-fast` / `@cf/qwen/qwen2.5-7b-instruct`는 2026-12 Cloudflare 카탈로그에서 내려가(또는 deprecated) 없는 모델이라 쓰지 않는다.
+- versionCode 15, versionName 0.2.12
 
 ## v0.2.11 변경점 (Z.ai 생각 모드 끄기 · 응답 개선)
 - **생각(thinking) 모드 끄기**: Z.ai `glm-4.7-flash`는 기본이 강제 추론이라 `max_tokens`(1024)를 추론에 다 써 버려 정답이 비거나 25초 타임아웃이 났고, 그때마다 `다른 모델로 재시도 중…` 폴백만 반복했다.

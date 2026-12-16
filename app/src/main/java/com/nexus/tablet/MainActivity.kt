@@ -70,6 +70,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -139,12 +140,13 @@ private const val ENGINE_FISH = "fish"
 private const val ENGINE_ELEVEN = "eleven"
 private const val ENGINE_ANDROID = "android"
 
-// v0.2.6 AI 엔진 4종 + v0.2.10 Z.ai = 5종 — 설정에 저장되는 값
+// v0.2.6 AI 엔진 4종 + v0.2.10 Z.ai + v0.2.12 Cloudflare = 6종 — 설정에 저장되는 값
 private const val AI_GEMINI = "gemini"
 private const val AI_GROQ = "groq"
 private const val AI_NVIDIA = "nvidia"
 private const val AI_OPENROUTER = "openrouter"
 private const val AI_ZAI = "zai"
+private const val AI_CLOUDFLARE = "cloudflare"
 
 private val PERSONA_PRESETS = listOf(
     "자비스" to "정중하고 간결한 집사 말투. 존댓말을 쓰고 군더더기 없이 답한다.",
@@ -186,6 +188,12 @@ class UiState {
     var openrouterModel by mutableStateOf(OpenRouterClient.DEFAULT_MODEL)
     var zaiKey by mutableStateOf("")
     var zaiModel by mutableStateOf(ZaiClient.DEFAULT_MODEL)
+    var cfAccountId by mutableStateOf("")
+    var cfKey by mutableStateOf("")
+    var cfModel by mutableStateOf(CloudflareClient.DEFAULT_MODEL)
+
+    /** v0.2.12: 화면 캡처(비전) 토글. 기본 꺼짐 = 순수 텍스트 트리(tap_id)만 사용. */
+    var useVisionCapture by mutableStateOf(false)
     var persona by mutableStateOf(DEFAULT_PERSONA)
     var status by mutableStateOf(IDLE_TEXT)
     var ttsNote by mutableStateOf("")
@@ -210,6 +218,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val nvidiaHistory = mutableListOf<JSONObject>()
     private val openRouterHistory = mutableListOf<JSONObject>()
     private val zaiHistory = mutableListOf<JSONObject>()
+    private val cloudflareHistory = mutableListOf<JSONObject>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var prefs: SharedPreferences
 
@@ -260,12 +269,19 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         state.zaiKey = prefs.getString("zai_key", "").orEmpty()
         state.zaiModel = prefs.getString("zai_model", ZaiClient.DEFAULT_MODEL).orEmpty()
             .ifBlank { ZaiClient.DEFAULT_MODEL }
+        state.cfAccountId = prefs.getString("cf_account_id", "").orEmpty()
+        state.cfKey = prefs.getString("cf_key", "").orEmpty()
+        state.cfModel = prefs.getString("cf_model", CloudflareClient.DEFAULT_MODEL).orEmpty()
+            .ifBlank { CloudflareClient.DEFAULT_MODEL }
+        // v0.2.12: 화면 캡처(비전) 토글 — 기본 꺼짐(순수 텍스트 트리 + tap_id).
+        state.useVisionCapture = prefs.getBoolean("use_vision_capture", false)
         state.aiEngine = prefs.getString("ai_engine", "").orEmpty().ifBlank {
             when {
                 state.groqKey.isNotBlank() -> AI_GROQ
                 state.nvidiaKey.isNotBlank() -> AI_NVIDIA
                 state.openrouterKey.isNotBlank() -> AI_OPENROUTER
                 state.zaiKey.isNotBlank() -> AI_ZAI
+                state.cfKey.isNotBlank() -> AI_CLOUDFLARE
                 else -> AI_GEMINI
             }
         }
@@ -300,6 +316,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         onZaiModel = { v ->
                             state.zaiModel = v
                             prefs.edit().putString("zai_model", v).apply()
+                        },
+                        onCfAccountId = { v -> setCfAccountId(v) },
+                        onCfKey = { v -> setCloudflareKey(v) },
+                        onCfModel = { v ->
+                            state.cfModel = v
+                            prefs.edit().putString("cf_model", v).apply()
+                        },
+                        onUseVisionCapture = { v ->
+                            state.useVisionCapture = v
+                            prefs.edit().putBoolean("use_vision_capture", v).apply()
                         },
                         onElevenKey = { v -> state.elevenKey = v; prefs.edit().putString("eleven_key", v).apply() },
                         onVoiceId = { v -> state.voiceId = v; prefs.edit().putString("voice_id", v).apply() },
@@ -511,16 +537,36 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         AI_NVIDIA -> askOpenAi(NvidiaClient.SPEC, state.nvidiaKey, state.nvidiaModel, nvidiaHistory, prompt)
         AI_OPENROUTER -> askOpenAi(OpenRouterClient.SPEC, state.openrouterKey, state.openrouterModel, openRouterHistory, prompt)
         AI_ZAI -> askOpenAi(ZaiClient.SPEC, state.zaiKey, state.zaiModel, zaiHistory, prompt)
+        AI_CLOUDFLARE -> askCloudflare(prompt)
         else -> askGemini(prompt)
+    }
+
+    /** v0.2.12: Cloudflare Workers AI는 Account ID마다 엔드포인트가 달라 spec을 그때그때 만든다. */
+    private suspend fun askCloudflare(prompt: String): String {
+        val accountId = state.cfAccountId.trim()
+        val key = state.cfKey.trim()
+        if (accountId.isBlank()) {
+            return "설정에서 Cloudflare Account ID를 먼저 넣어 줘."
+        }
+        if (key.isBlank()) {
+            return "설정에서 Cloudflare API Token을 먼저 넣어 줘."
+        }
+        return askOpenAi(CloudflareClient.spec(accountId), key, state.cfModel, cloudflareHistory, prompt)
     }
 
     private suspend fun askGemini(prompt: String): String {
         val key = state.geminiKey.trim()
         if (key.isBlank()) {
-            return "설정에서 Gemini API 키를 먼저 넣어 줘. (또는 AI 엔진을 Groq·NVIDIA·OpenRouter·Z.ai로 바꿔도 돼.)"
+            return "설정에서 Gemini API 키를 먼저 넣어 줘. (또는 AI 엔진을 Groq·NVIDIA·OpenRouter·Z.ai·Cloudflare로 바꿔도 돼.)"
         }
         val service = NexusAccessibilityService.instance
         service?.setAgentBusy(true)
+        // v0.2.12: 비전 토글이 켜졌을 때만 캡처 공급자를 넘긴다(기본 꺼짐 = 이미지 없이 텍스트 트리만).
+        val capture: (suspend () -> String?)? = if (state.useVisionCapture) {
+            { NexusAccessibilityService.instance?.captureScreenJpegBase64() }
+        } else {
+            null
+        }
         val result = try {
             GeminiClient.runAgent(
                 apiKey = key,
@@ -531,8 +577,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     scope.launch { state.status = text }
                     NexusAccessibilityService.instance?.setHudStatus(text)
                 },
-                // v0.2.9: look_screen을 부를 때만 이 캡처가 쓰인다(실패하면 글자 모드로 계속).
-                capture = { NexusAccessibilityService.instance?.captureScreenJpegBase64() },
+                allowVision = state.useVisionCapture,
+                capture = capture,
                 executor = { name, args -> runTool(name, args) }
             )
         } catch (e: CancellationException) {
@@ -548,8 +594,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     /**
-     * v0.2.6: Groq·NVIDIA NIM·OpenRouter는 같은 OpenAI 호환 루프를 쓴다. v0.2.10부터 Z.ai도 같은 루프다.
-     * 엔진별로 키·모델·히스토리만 골라 넘기면 도구 10종(read_screen, tap, swipe, scroll, type, key, open_app, open_url, play_youtube, tap_text)이 그대로 동작한다.
+     * v0.2.6: Groq·NVIDIA NIM·OpenRouter는 같은 OpenAI 호환 루프를 쓴다. v0.2.10 Z.ai, v0.2.12 Cloudflare도 같은 루프다.
+     * 엔진별로 키·모델·히스토리만 골라 넘기면 도구 10종(read_screen, tap_id, tap_text, swipe, scroll, type, key, open_app, open_url, play_youtube)이 그대로 동작한다.
+     * v0.2.12: 설정의 '화면 캡처(비전)' 토글이 켜졌을 때만 look_screen 도구와 캡처가 붙는다(기본 꺼짐 = 순수 텍스트 트리).
      * look_screen 이미지는 spec.visionModels가 있는 엔진(Z.ai)에서만 glm-4.6v-flash로 자동 전환된다.
      */
     private suspend fun askOpenAi(
@@ -564,6 +611,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
         val service = NexusAccessibilityService.instance
         service?.setAgentBusy(true)
+        val capture: (suspend () -> String?)? = if (state.useVisionCapture) {
+            { NexusAccessibilityService.instance?.captureScreenJpegBase64() }
+        } else {
+            null
+        }
         val result = try {
             OpenAiCompatibleClient.runAgent(
                 spec = spec,
@@ -576,8 +628,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     scope.launch { state.status = text }
                     NexusAccessibilityService.instance?.setHudStatus(text)
                 },
-                // v0.2.9: look_screen을 부를 때만 이 캡처가 쓰인다(실패하면 글자 모드로 계속).
-                capture = { NexusAccessibilityService.instance?.captureScreenJpegBase64() },
+                allowVision = state.useVisionCapture,
+                capture = capture,
                 executor = { name, args -> runOpenAiTool(name, args) }
             )
         } catch (e: CancellationException) {
@@ -594,6 +646,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun buildOpenAiSystemPrompt(): String {
         val persona = state.persona.trim().ifBlank { DEFAULT_PERSONA }
+        // v0.2.12: 화면 캡처(비전) 토글이 켜졌을 때만 look_screen 규칙을 넣는다(기본 꺼짐 = 순수 텍스트 트리).
+        val visionRule = if (state.useVisionCapture) {
+            "9) 글자만으로 알 수 없을 때만 look_screen을 부른다 — 아이콘만 있는 버튼, 영상 썸네일이 어느 것인지, 이미지 안의 내용. 보통은 screen.items로 충분하다.\n"
+        } else {
+            "9) 화면 캡처(비전)는 꺼져 있다. look_screen을 부르지 말고 screen.items의 id와 글자만으로 판단해라.\n"
+        }
         return "너는 NEXUS다. 사용자의 개인 AI 비서이고 한국어로 답한다. " +
             "답은 음성으로 읽히므로 마크다운 기호와 이모지 없이 짧게 말한다.\n" +
             "기기 조작 규칙:\n" +
@@ -601,15 +659,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             "앱 이름은 사용자가 쓴 줄임말 그대로 넣어도 되고(카톡, 윱, 배민 등), 못 찾으면 candidates 목록을 보고 다시 고른다. " +
             "2) 모든 도구 결과에는 항상 최신 화면(screen.items)이 함께 들어 있다. 그러니 행동 뒤에 read_screen을 또 부르지 말고 " +
             "그 screen을 보고 바로 다음 행동을 해라. 정말 화면이 늦게 바뀌어 보일 때만 read_screen을 다시 부른다. " +
-            "3) '유튜브에서 OO 틀어줘/재생해줘'라고 하면 검색창에 입력만 하고 끝내지 마라. " +
-            "play_youtube(query='...')로 검색 결과를 연 뒤, 결과 screen에서 실제 영상(제목/썸네일) 항목 하나를 tap 해서 재생 화면으로 들어간 것까지 확인하고 완료라고 답한다. " +
-            "4) 한 번에 해야 할 일이 명확하면 중간에 멈춰 묻지 말고 끝까지 완료한다. " +
-            "5) 결제, 삭제, 전송처럼 되돌리기 어려운 동작만 실행 전에 사용자에게 먼저 묻는다. " +
-            "6) 도구가 오류를 돌려주면 실행했다고 말하지 말고 사유를 짧게 알린다.\n" +
-            "7) 잡담·질문·고민 상담·감정 이야기에는 도구를 부르지 마라. 화면을 읽지도 열지도 말고, 성격에 맞춰 짧고 자연스럽게 말동무처럼 답한다. " +
+            "screen.items의 각 항목은 id, t(글자), click/edit/scroll 표시만 있고 좌표는 없다.\n" +
+            "3) 화면을 누를 때는 반드시 items의 id 번호로 tap_id(id)를 써라. 좌표 계산하지 마라. " +
+            "버튼 이름을 정확히 알고 있으면 tap_text(text='검색')를 써도 된다. " +
+            "4) '유튜브에서 OO 틀어줘/재생해줘'라고 하면 검색창에 입력만 하고 끝내지 마라. " +
+            "play_youtube(query='...')로 검색 결과를 연 뒤, 결과 screen에서 실제 영상(제목/썸네일) 항목의 id를 tap_id(id)로 눌러 재생 화면으로 들어간 것까지 확인하고 완료라고 답한다. " +
+            "5) 한 번에 해야 할 일이 명확하면 중간에 멈춰 묻지 말고 끝까지 완료한다. " +
+            "6) 결제, 삭제, 전송처럼 되돌리기 어려운 동작만 실행 전에 사용자에게 먼저 묻는다. " +
+            "7) 도구가 오류를 돌려주면 실행했다고 말하지 말고 사유를 짧게 알린다.\n" +
+            "8) 잡담·질문·고민 상담·감정 이야기에는 도구를 부르지 마라. 화면을 읽지도 열지도 말고, 성격에 맞춰 짧고 자연스럽게 말동무처럼 답한다. " +
             "기기 조작은 사용자가 분명히 시킨 일(앱 열기, 검색, 재생, 설정 열기 등)에만 쓴다.\n" +
-            "8) 글자만으로 알 수 없을 때만 look_screen을 부른다 — 아이콘만 있는 버튼, 영상 썸네일이 어느 것인지, 이미지 안의 내용. 보통은 screen.items로 충분하다.\n" +
-            "9) 버튼 이름을 알고 있으면 tap(x,y) 대신 tap_text(text='검색')를 써라. 좌표 계산보다 정확하다.\n" +
+            visionRule +
             "성격: $persona"
     }
 
@@ -623,7 +683,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     JSONObject().put("action", "play_youtube")
                         .put("query", args.optString("query", args.optString("text")))
                 ) ?: notReady()
-                "tap", "tap_text", "swipe", "scroll", "type", "key", "open_app", "open_url" -> {
+                "tap", "tap_id", "tap_text", "swipe", "scroll", "type", "key", "open_app", "open_url" -> {
                     val a = JSONObject(args.toString())
                     a.put("action", name)
                     service?.deviceAction(a) ?: notReady()
@@ -634,6 +694,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun buildSystemPrompt(): String {
         val persona = state.persona.trim().ifBlank { DEFAULT_PERSONA }
+        // v0.2.12: 화면 캡처(비전) 토글이 켜졌을 때만 look_screen 규칙을 넣는다(기본 꺼짐 = 순수 텍스트 트리).
+        val visionRule = if (state.useVisionCapture) {
+            "10) 글자만으로 알 수 없을 때만 look_screen을 부른다 — 아이콘만 있는 버튼, 영상 썸네일이 어느 것인지, 이미지 안의 내용. 보통은 screen.items로 충분하다.\n"
+        } else {
+            "10) 화면 캡처(비전)는 꺼져 있다. look_screen을 부르지 말고 screen.items의 id와 글자만으로 판단해라.\n"
+        }
         return "너는 NEXUS다. 사용자의 개인 AI 비서이고 한국어로 답한다. " +
             "답은 음성으로 읽히므로 마크다운 기호와 이모지 없이 짧게 말한다.\n" +
             "기기 조작 규칙:\n" +
@@ -641,16 +707,18 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             "앱 이름은 사용자가 쓴 줄임말 그대로 넣어도 되고(카톡, 윱, 배민 등), 못 찾으면 candidates 목록을 보고 다시 고른다. " +
             "2) device_action 결과에는 항상 최신 화면(screen.items)이 함께 들어 있다. 그러니 행동 뒤에 read_screen을 또 부르지 말고 " +
             "그 screen을 보고 바로 다음 행동을 해라. 정말 화면이 늦게 바뀌어 보일 때만 read_screen이나 wait 값을 크게 줘서 한 번 더 확인한다. " +
-            "3) '유튜브에서 OO 틀어줘/재생해줘'라고 하면 검색창에 입력만 하고 끝내지 마라. " +
-            "play_youtube(query='...')로 검색 결과를 연 뒤, 결과 screen에서 실제 영상(제목/썸네일) 항목 하나를 tap 해서 재생 화면으로 들어간 것까지 확인하고 완료라고 답한다. " +
-            "4) 한 번에 해야 할 일이 명확하면 중간에 멈춰 묻지 말고 끝까지 완료한다. " +
-            "5) 결제, 삭제, 전송처럼 되돌리기 어려운 동작만 실행 전에 사용자에게 먼저 묻는다. " +
-            "6) 도구가 오류를 돌려주면 실행했다고 말하지 말고 사유를 짧게 알린다.\n" +
-            "7) 잡담·질문·고민 상담·감정 이야기에는 도구를 부르지 마라. 화면을 읽지도 열지도 말고, 성격에 맞춰 짧고 자연스럽게 말동무처럼 답한다. " +
+            "screen.items의 각 항목은 id, t(글자), click/edit/scroll 표시만 있고 좌표는 없다.\n" +
+            "3) 화면을 누를 때는 반드시 items의 id 번호로 tap_id(id)를 써라. 좌표 계산하지 마라. " +
+            "device_action(action='tap_id', id=번호)로 써도 같고, 버튼 이름을 정확히 알고 있으면 device_action(action='tap_text', text='검색')을 써도 된다. " +
+            "4) '유튜브에서 OO 틀어줘/재생해줘'라고 하면 검색창에 입력만 하고 끝내지 마라. " +
+            "play_youtube(query='...')로 검색 결과를 연 뒤, 결과 screen에서 실제 영상(제목/썸네일) 항목의 id를 tap_id(id)로 눌러 재생 화면으로 들어간 것까지 확인하고 완료라고 답한다. " +
+            "5) 한 번에 해야 할 일이 명확하면 중간에 멈춰 묻지 말고 끝까지 완료한다. " +
+            "6) 결제, 삭제, 전송처럼 되돌리기 어려운 동작만 실행 전에 사용자에게 먼저 묻는다. " +
+            "7) 도구가 오류를 돌려주면 실행했다고 말하지 말고 사유를 짧게 알린다.\n" +
+            "8) 잡담·질문·고민 상담·감정 이야기에는 도구를 부르지 마라. 화면을 읽지도 열지도 말고, 성격에 맞춰 짧고 자연스럽게 말동무처럼 답한다. " +
             "기기 조작은 사용자가 분명히 시킨 일(앱 열기, 검색, 재생, 설정 열기 등)에만 쓴다.\n" +
-            "8) 글자만으로 알 수 없을 때만 look_screen을 부른다 — 아이콘만 있는 버튼, 영상 썸네일이 어느 것인지, 이미지 안의 내용. 보통은 screen.items로 충분하다.\n" +
-            "9) 버튼 이름을 알고 있으면 tap 대신 device_action(action='tap_text', text='검색')을 써라. 좌표 계산보다 정확하다.\n" +
-            "10) 이어서 할 동작이 2~5개로 정해져 있으면 device_action(steps=[{action:'tap_text', text:'검색'}, {action:'type', text:'이무진', submit:true}])처럼 묶어 보내라. 왕복이 줄어 훨씬 빠르다.\n" +
+            "9) 이어서 할 동작이 2~5개로 정해져 있으면 device_action(steps=[{action:'tap_id', id:3}, {action:'type', text:'이무진', submit:true}])처럼 묶어 보내라. 왕복이 줄어 훨씬 빠르다.\n" +
+            visionRule +
             "성격: $persona"
     }
 
@@ -678,6 +746,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 }
                 "read_screen" -> service?.readScreenJson() ?: notReady()
                 "device_action" -> service?.deviceAction(args) ?: notReady()
+                "tap_id" -> service?.deviceAction(
+                    JSONObject().put("action", "tap_id").put("id", args.optInt("id", args.optInt("tap_id", -1)))
+                ) ?: notReady()
                 "play_youtube" -> service?.deviceAction(
                     JSONObject().put("action", "play_youtube").put("query", args.optString("query"))
                 ) ?: notReady()
@@ -773,6 +844,22 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         state.zaiKey = value
         prefs.edit().putString("zai_key", value).apply()
         if (wasBlank && value.isNotBlank()) selectAiEngine(AI_ZAI)
+    }
+
+    /** v0.2.12: Cloudflare Account ID. API Token까지 들어 있으면 엔진을 Cloudflare로 자동 선택한다. */
+    private fun setCfAccountId(value: String) {
+        val wasBlank = state.cfAccountId.isBlank()
+        state.cfAccountId = value
+        prefs.edit().putString("cf_account_id", value).apply()
+        if (wasBlank && value.isNotBlank() && state.cfKey.isNotBlank()) selectAiEngine(AI_CLOUDFLARE)
+    }
+
+    /** v0.2.12: Cloudflare API Token을 처음 넣으면 AI 엔진도 Cloudflare로 자동 선택한다. */
+    private fun setCloudflareKey(value: String) {
+        val wasBlank = state.cfKey.isBlank()
+        state.cfKey = value
+        prefs.edit().putString("cf_key", value).apply()
+        if (wasBlank && value.isNotBlank()) selectAiEngine(AI_CLOUDFLARE)
     }
 
     private fun pickEngine(engine: String) {
@@ -1117,6 +1204,7 @@ private fun aiEngineShort(engine: String): String = when (engine) {
     AI_NVIDIA -> "NVIDIA"
     AI_OPENROUTER -> "OpenRouter"
     AI_ZAI -> "Z.ai"
+    AI_CLOUDFLARE -> "Cloudflare"
     else -> "Gemini"
 }
 
@@ -1126,6 +1214,7 @@ private fun aiEngineHasKey(state: UiState, engine: String): Boolean = when (engi
     AI_NVIDIA -> state.nvidiaKey.isNotBlank()
     AI_OPENROUTER -> state.openrouterKey.isNotBlank()
     AI_ZAI -> state.zaiKey.isNotBlank()
+    AI_CLOUDFLARE -> state.cfKey.isNotBlank() && state.cfAccountId.isNotBlank()
     else -> state.geminiKey.isNotBlank()
 }
 
@@ -1541,6 +1630,7 @@ private fun summarizeTools(notes: List<String>): String {
             "device_action" -> "기기 조작"
             "play_youtube" -> "유튜브 재생"
             "tap_text" -> "글자로 누르기"
+            "tap_id" -> "id로 누르기"
             "look_screen" -> "화면 캡처"
             "get_time" -> "시간 확인"
             "set_timer" -> "타이머"
@@ -1749,6 +1839,7 @@ private fun aiEngineTitle(engine: String): String = when (engine) {
     AI_NVIDIA -> "NVIDIA NIM (무료)"
     AI_OPENROUTER -> "OpenRouter (무료)"
     AI_ZAI -> "Z.ai (무료)"
+    AI_CLOUDFLARE -> "Cloudflare Workers AI (무료)"
     else -> "Gemini"
 }
 
@@ -1836,6 +1927,10 @@ private fun SettingsSheet(
     onOpenRouterModel: (String) -> Unit,
     onZaiKey: (String) -> Unit,
     onZaiModel: (String) -> Unit,
+    onCfAccountId: (String) -> Unit,
+    onCfKey: (String) -> Unit,
+    onCfModel: (String) -> Unit,
+    onUseVisionCapture: (Boolean) -> Unit,
     onElevenKey: (String) -> Unit,
     onVoiceId: (String) -> Unit,
     onFishKey: (String) -> Unit,
@@ -1909,6 +2004,10 @@ private fun SettingsSheet(
                 EngineTab("Z.ai", aiTab == AI_ZAI, aiEngineHasKey(state, AI_ZAI)) {
                     aiTab = AI_ZAI
                     onAiEngine(AI_ZAI)
+                }
+                EngineTab("Cloudflare", aiTab == AI_CLOUDFLARE, aiEngineHasKey(state, AI_CLOUDFLARE)) {
+                    aiTab = AI_CLOUDFLARE
+                    onAiEngine(AI_CLOUDFLARE)
                 }
             }
             Text(
@@ -2004,6 +2103,46 @@ private fun SettingsSheet(
                         fontSize = 11.sp
                     )
                 }
+                AI_CLOUDFLARE -> {
+                    OutlinedTextField(
+                        value = state.cfAccountId,
+                        onValueChange = onCfAccountId,
+                        label = { Text("Cloudflare Account ID") },
+                        placeholder = { Text("32자리 계정 ID", color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    OutlinedTextField(
+                        value = state.cfKey,
+                        onValueChange = onCfKey,
+                        label = { Text("Cloudflare API Token") },
+                        placeholder = { Text("Workers AI 읽기 권한 토큰", color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    OutlinedTextField(
+                        value = state.cfModel,
+                        onValueChange = onCfModel,
+                        label = { Text("Cloudflare 모델") },
+                        placeholder = { Text(CloudflareClient.DEFAULT_MODEL, color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    Text(
+                        "Cloudflare Workers AI 무료: 하루 10,000 Neurons · 기본 ${CloudflareClient.DEFAULT_MODEL} → " +
+                            "${CloudflareClient.FALLBACK_MODELS.drop(1).joinToString(" → ")} 순으로 자동 폴백해. " +
+                            "Account ID와 API Token을 처음 넣으면 엔진이 Cloudflare로 자동 선택돼. " +
+                            "상단 알약에는 NEXUS · Cloudflare로 표시돼.",
+                        color = TEXT_DIM,
+                        fontSize = 11.sp
+                    )
+                }
                 AI_ZAI -> {
                     OutlinedTextField(
                         value = state.zaiKey,
@@ -2054,6 +2193,40 @@ private fun SettingsSheet(
                     )
                 }
             }
+        }
+
+        // ── 화면 인식: v0.2.12 순수 텍스트 트리(tap_id) 기본 + 화면 캡처(비전)는 토글로
+        SectionLabel("화면 인식")
+        GlassCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "화면 캡처(비전) 사용",
+                        color = TEXT_MAIN,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "끄면 순수 텍스트 트리만 써서 훨씬 빨라요",
+                        color = TEXT_DIM,
+                        fontSize = 11.sp
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = state.useVisionCapture,
+                    onCheckedChange = onUseVisionCapture
+                )
+            }
+            Text(
+                if (state.useVisionCapture) {
+                    "켜짐: 화면 이미지를 찍어 보는 look_screen을 쓸 수 있어요. 글자만으로 알 수 없을 때만 드물게 씁니다."
+                } else {
+                    "꺼짐(기본): 화면 이미지를 찍지 않고 screen.items의 id 번호로 tap_id(id)만 써요."
+                },
+                color = TEXT_DIM,
+                fontSize = 11.sp
+            )
         }
 
         // ── 목소리: 탭을 누르면 그 엔진의 설정칸만 보인다
@@ -2294,7 +2467,7 @@ private fun SettingsSheet(
             )
         }
         Text(
-            "NEXUS AI · v0.2.11",
+            "NEXUS AI · v0.2.12",
             color = TEXT_DIM.copy(alpha = 0.6f),
             fontSize = 10.sp,
             modifier = Modifier.fillMaxWidth(),
