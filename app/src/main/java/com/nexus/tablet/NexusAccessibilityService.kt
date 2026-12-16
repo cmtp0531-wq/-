@@ -35,6 +35,7 @@ class NexusAccessibilityService : AccessibilityService() {
 
         private const val MAX_ITEMS = 80
         private const val MAX_DEPTH = 60
+        private const val MAX_LABEL = 80
         private const val QUERY_ALL = "android.permission.QUERY_ALL_PACKAGES"
 
         /** 행동 뒤 UI가 바뀔 시간. 이만큼 기다린 다음 최신 화면을 결과에 붙인다. (v0.2.4: 절반 이상 단축) */
@@ -145,7 +146,7 @@ class NexusAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow
             ?: return JSONObject().put("error", "화면을 읽지 못했어. 지금 앱이 화면 읽기를 막고 있을 수 있어.")
         val items = JSONArray()
-        collect(root, items, 0)
+        collect(root, items, HashSet(), 0)
         val dm = resources.displayMetrics
         cursor?.blink()
         return JSONObject()
@@ -164,28 +165,45 @@ class NexusAccessibilityService : AccessibilityService() {
         return out
     }
 
-    private fun collect(node: AccessibilityNodeInfo?, out: JSONArray, depth: Int) {
+    /**
+     * v0.2.5 화면 덤프 경량화:
+     *  - 텍스트/설명도 없고 클릭도 안 되는 빈 컨테이너는 싣지 않는다.
+     *  - 화면 밖 좌표(bottom <= 0 또는 top >= screenH, 좌우도 밖)와 안 보이는 노드는 버린다.
+     *  - 80자가 넘는 긴 텍스트는 자르고 줄바꿈·연속 공백을 한 칸으로 접는다.
+     *  - 같은 글자·좌표의 중복 노드는 한 번만 싣는다.
+     */
+    private fun collect(node: AccessibilityNodeInfo?, out: JSONArray, seen: MutableSet<String>, depth: Int) {
         if (node == null || out.length() >= MAX_ITEMS || depth > MAX_DEPTH) return
-        val text = node.text?.toString()?.trim()?.takeIf { it.isNotBlank() }
-            ?: node.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() }
+        val rawText = node.text?.toString()?.takeIf { it.isNotBlank() }
+            ?: node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+        val text = rawText?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotBlank() }
         val tap = node.isClickable
         if (text != null || tap) {
             val rect = Rect()
             node.getBoundsInScreen(rect)
-            if (rect.width() > 0 && rect.height() > 0) {
-                val label = text ?: node.viewIdResourceName?.substringAfterLast('/') ?: ""
-                out.put(
-                    JSONObject()
-                        .put("t", label.take(80))
-                        .put("x", rect.centerX())
-                        .put("y", rect.centerY())
-                        .put("tap", tap)
-                )
+            val dm = resources.displayMetrics
+            val onScreen = rect.bottom > 0 && rect.top < dm.heightPixels &&
+                rect.right > 0 && rect.left < dm.widthPixels
+            if (onScreen && rect.width() > 0 && rect.height() > 0 && node.isVisibleToUser) {
+                val label = (text ?: node.viewIdResourceName?.substringAfterLast('/') ?: "")
+                    .take(MAX_LABEL)
+                val cx = rect.centerX()
+                val cy = rect.centerY()
+                val key = "$label|$cx|$cy|$tap"
+                if (seen.add(key)) {
+                    out.put(
+                        JSONObject()
+                            .put("t", label)
+                            .put("x", cx)
+                            .put("y", cy)
+                            .put("tap", tap)
+                    )
+                }
             }
         }
         for (i in 0 until node.childCount) {
             if (out.length() >= MAX_ITEMS) return
-            collect(node.getChild(i), out, depth + 1)
+            collect(node.getChild(i), out, seen, depth + 1)
         }
     }
 
@@ -421,7 +439,11 @@ class NexusAccessibilityService : AccessibilityService() {
         return best
     }
 
-    fun openApp(query: String): JSONObject {
+    /**
+     * 앱 이름으로 실행. strict=true면 라벨/별칭이 정확히 맞을 때(score 100)만 연다.
+     * 로컬 직통 경로에서 엉뚱한 앱이 열리지 않도록 쓴다.
+     */
+    fun openApp(query: String, strict: Boolean = false): JSONObject {
         val raw = query.trim()
         if (raw.isBlank()) return err("앱 이름이나 패키지명이 필요해.")
 
@@ -444,7 +466,8 @@ class NexusAccessibilityService : AccessibilityService() {
                 bestApp = app
             }
         }
-        if (bestApp != null && bestScore >= 44) {
+        val threshold = if (strict) 100 else 44
+        if (bestApp != null && bestScore >= threshold) {
             val launched = launch(bestApp.pkg)
             if (launched != null && launched.optBoolean("ok")) {
                 launched.put("matched", if (bestScore >= 100) "label" else "similar")
@@ -499,6 +522,85 @@ class NexusAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             JSONObject().put("error", "앱 실행 실패: ${e.message ?: pkg}")
         }
+    }
+
+    // ---------------------------------------------------------------- 유튜브 첫 영상 찾기 (v0.2.5)
+
+    class TapTarget(val x: Int, val y: Int, val label: String)
+
+    private val VIDEO_AD_WORDS = listOf("광고", "sponsored", "스폰서")
+    private val VIDEO_SHORTS_WORDS = listOf("shorts", "숏츠", "숏폼")
+    private val VIDEO_DURATION = Regex("(\\d{1,2}:\\d{2})|(\\d+\\s*분\\s*\\d+\\s*초)")
+
+    /**
+     * 유튜브 검색 결과 화면에서 광고·Shorts가 아닌 첫 번째 실제 영상 카드의 중심 좌표를 찾는다.
+     * 결과가 아직 안 떴으면 null을 돌려준다(호출한 쪽이 200ms 간격으로 다시 훑는다).
+     */
+    fun findFirstYouTubeVideo(): TapTarget? {
+        val root = rootInActiveWindow ?: return null
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels
+        val h = dm.heightPixels
+        if (w <= 0 || h <= 0) return null
+        val strong = ArrayList<TapTarget>()
+        val weak = ArrayList<TapTarget>()
+        scanVideoCards(root, w, h, strong, weak, 0)
+        return strong.minByOrNull { it.y } ?: weak.minByOrNull { it.y }
+    }
+
+    private fun scanVideoCards(
+        node: AccessibilityNodeInfo?,
+        w: Int,
+        h: Int,
+        strong: MutableList<TapTarget>,
+        weak: MutableList<TapTarget>,
+        depth: Int
+    ) {
+        if (node == null || depth > 40 || strong.size >= 4) return
+        val dm = resources.displayMetrics
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.bottom <= 0 || rect.top >= h || rect.right <= 0 || rect.left >= w) return
+
+        val minCardH = (64 * dm.density).toInt().coerceAtLeast(120)
+        val cardWidthOk = rect.width() >= (w * 0.62f).toInt()
+        val thumbWidthOk = rect.width() >= (w * 0.25f).toInt() && !cardWidthOk
+        val heightOk = rect.height() >= minCardH && rect.height() <= (h * 0.45f).toInt()
+        val posOk = rect.top >= (h * 0.08f).toInt()
+
+        if (node.isClickable && posOk && heightOk && (cardWidthOk || thumbWidthOk) && node.isVisibleToUser) {
+            val own = gatherNodeText(node, 0, StringBuilder())
+            var texts = own
+            if (!VIDEO_DURATION.containsMatchIn(own) && thumbWidthOk) {
+                // 썸네일만 클릭 가능한 구조면 부모 카드의 자식들에서 길이 배지(10:24)를 찾는다.
+                val parentText = gatherNodeText(node.parent, 0, StringBuilder())
+                if (parentText.isNotBlank()) texts = parentText
+            }
+            val lowered = texts.lowercase()
+            val isAd = VIDEO_AD_WORDS.any { lowered.contains(it) }
+            val isShorts = VIDEO_SHORTS_WORDS.any { lowered.contains(it) }
+            if (!isAd && !isShorts && texts.isNotBlank()) {
+                val label = own.trim().replace(Regex("\\s+"), " ").take(60)
+                val target = TapTarget(rect.centerX(), rect.centerY(), label)
+                if (VIDEO_DURATION.containsMatchIn(texts)) strong.add(target)
+                else if (cardWidthOk) weak.add(target)
+            }
+            if (cardWidthOk) return  // 카드 전체를 찾았으면 내부 클릭 요소는 건너뛴다.
+        }
+        for (i in 0 until node.childCount) {
+            scanVideoCards(node.getChild(i), w, h, strong, weak, depth + 1)
+            if (strong.size >= 4) return
+        }
+    }
+
+    private fun gatherNodeText(node: AccessibilityNodeInfo?, depth: Int, sb: StringBuilder): String {
+        if (node == null || depth > 12 || sb.length > 600) return sb.toString()
+        val t = node.text?.toString()
+        if (!t.isNullOrBlank()) sb.append(t).append(' ')
+        val d = node.contentDescription?.toString()
+        if (!d.isNullOrBlank()) sb.append(d).append(' ')
+        for (i in 0 until node.childCount) gatherNodeText(node.getChild(i), depth + 1, sb)
+        return sb.toString()
     }
 
     /**

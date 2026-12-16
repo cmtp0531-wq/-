@@ -1,0 +1,420 @@
+package com.nexus.tablet
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+
+/**
+ * v0.2.5: Groq 초고속 AI 엔진 (OpenAI 호환 chat/completions).
+ *
+ * - POST https://api.groq.com/openai/v1/chat/completions
+ * - 기본 모델 openai/gpt-oss-20b → 404/429면 qwen/qwen3.8-27b → openai/gpt-oss-120b 순차 폴백
+ * - 도구 9종(read_screen, tap, swipe, scroll, type, key, open_app, open_url, play_youtube)을
+ *   OpenAI function 스키마로 전달하고, tool_calls → 실행 → role:"tool" 응답으로 최대 10라운드 돈다.
+ * - 401(키 오류), 429(한도 초과, retry-after 포함)는 사유를 분명히 남긴다.
+ */
+object GroqClient {
+
+    const val ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
+    const val DEFAULT_MODEL = "openai/gpt-oss-20b"
+    val FALLBACK_MODELS = listOf(
+        "openai/gpt-oss-20b",
+        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-120b"
+    )
+
+    private const val CONNECT_TIMEOUT = 15000
+    private const val READ_TIMEOUT = 30000
+    private const val MAX_ROUNDS = 10
+    private const val MAX_HISTORY = 40
+
+    class AgentResult(
+        val text: String,
+        val tools: List<String>,
+        val ok: Boolean,
+        val model: String
+    )
+
+    private class Attempt(
+        val ok: Boolean,
+        val content: JSONObject?,
+        val model: String,
+        val code: Int,
+        val reason: String,
+        val retryAfter: Long,
+        val retryable: Boolean
+    )
+
+    // ------------------------------------------------------------------ 도구 9종 (OpenAI function 스키마)
+
+    private fun p(type: String) = JSONObject().put("type", type)
+
+    private fun fn(
+        name: String,
+        description: String,
+        props: JSONObject,
+        required: List<String>
+    ): JSONObject {
+        val params = JSONObject().put("type", "object").put("properties", props)
+        val req = JSONArray()
+        for (r in required) req.put(r)
+        params.put("required", req)
+        return JSONObject().put("type", "function").put(
+            "function",
+            JSONObject().put("name", name).put("description", description).put("parameters", params)
+        )
+    }
+
+    private val TOOLS: JSONArray = JSONArray()
+        .put(
+            fn(
+                "read_screen",
+                "지금 화면을 다시 읽는다. 모든 도구 결과에 최신 화면(screen.items)이 함께 들어 있으므로 화면이 바뀌었는지 더 볼 때만 쓴다.",
+                JSONObject(),
+                emptyList()
+            )
+        )
+        .put(
+            fn(
+                "tap",
+                "화면의 좌표 (x, y)를 누른다.",
+                JSONObject().put("x", p("number")).put("y", p("number")),
+                listOf("x", "y")
+            )
+        )
+        .put(
+            fn(
+                "swipe",
+                "화면을 (x, y)에서 (x2, y2)로 민다.",
+                JSONObject()
+                    .put("x", p("number")).put("y", p("number"))
+                    .put("x2", p("number")).put("y2", p("number")),
+                listOf("x", "y", "x2", "y2")
+            )
+        )
+        .put(
+            fn(
+                "scroll",
+                "화면을 스크롤한다. direction은 up/down/left/right 중 하나.",
+                JSONObject().put("direction", p("string")),
+                listOf("direction")
+            )
+        )
+        .put(
+            fn(
+                "type",
+                "포커스된 입력창에 text를 넣는다. submit이 true면 입력 뒤 검색·전송(엔터)까지 누른다.",
+                JSONObject().put("text", p("string")).put("submit", p("boolean")),
+                listOf("text")
+            )
+        )
+        .put(
+            fn(
+                "key",
+                "시스템 키를 누른다. name은 back/home/recents/enter/notifications 중 하나.",
+                JSONObject().put("name", p("string")),
+                listOf("name")
+            )
+        )
+        .put(
+            fn(
+                "open_app",
+                "앱 이름·줄임말·패키지명으로 앱을 연다. (카톡, 윱, 배민 등)",
+                JSONObject().put("app", p("string")),
+                listOf("app")
+            )
+        )
+        .put(
+            fn(
+                "open_url",
+                "주소를 브라우저로 연다.",
+                JSONObject().put("url", p("string")),
+                listOf("url")
+            )
+        )
+        .put(
+            fn(
+                "play_youtube",
+                "유튜브에서 검색어로 영상을 찾아 검색 결과 화면을 연다. 결과의 screen에서 첫 영상을 tap 해 재생 화면까지 들어가 확인한다.",
+                JSONObject().put("query", p("string")),
+                listOf("query")
+            )
+        )
+
+    // ------------------------------------------------------------------ 에이전트 루프
+
+    suspend fun runAgent(
+        apiKey: String,
+        systemPrompt: String,
+        model: String,
+        history: MutableList<JSONObject>,
+        userText: String,
+        onStatus: (String) -> Unit = {},
+        executor: suspend (String, JSONObject) -> JSONObject
+    ): AgentResult {
+        val key = apiKey.trim()
+        if (key.isEmpty()) {
+            return AgentResult("Groq API 키가 비어 있어. 설정에서 키를 먼저 넣어 줘.", emptyList(), false, "")
+        }
+
+        history.add(JSONObject().put("role", "user").put("content", userText))
+
+        val notes = ArrayList<String>()
+        var lastModel = model.trim().ifBlank { DEFAULT_MODEL }
+
+        repeat(MAX_ROUNDS) {
+            onStatus("생각 중…")
+            val messages = JSONArray()
+            messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
+            for (h in history) messages.put(h)
+
+            val body = JSONObject()
+                .put("model", lastModel)
+                .put("messages", messages)
+                .put("tools", TOOLS)
+                .put("tool_choice", "auto")
+                .put("temperature", 0.2)
+                .put("max_completion_tokens", 1024)
+
+            val attempt = callWithFallback(key, lastModel, body, onStatus)
+            if (!attempt.ok) {
+                trimHistory(history)
+                return AgentResult(attempt.reason, notes, false, attempt.model)
+            }
+            lastModel = attempt.model
+            val message = attempt.content
+            if (message == null) {
+                trimHistory(history)
+                return AgentResult("응답이 비어 있어.", notes, false, lastModel)
+            }
+
+            val toolCalls = message.optJSONArray("tool_calls")
+            val contentText = if (message.isNull("content")) "" else message.optString("content").trim()
+
+            if (toolCalls != null && toolCalls.length() > 0) {
+                val assistant = JSONObject().put("role", "assistant")
+                assistant.put("content", if (contentText.isEmpty()) JSONObject.NULL else contentText)
+                assistant.put("tool_calls", toolCalls)
+                history.add(assistant)
+
+                for (i in 0 until toolCalls.length()) {
+                    val call = toolCalls.optJSONObject(i) ?: continue
+                    val id = call.optString("id")
+                    val f = call.optJSONObject("function") ?: continue
+                    val name = f.optString("name")
+                    val args = try {
+                        JSONObject(f.optString("arguments").ifBlank { "{}" })
+                    } catch (e: Exception) {
+                        JSONObject()
+                    }
+                    notes.add(describeCall(name, args))
+                    onStatus(statusFor(name, args))
+                    val result = try {
+                        executor(name, args)
+                    } catch (e: Exception) {
+                        JSONObject().put("error", e.message ?: "도구 실행 실패")
+                    }
+                    history.add(
+                        JSONObject().put("role", "tool")
+                            .put("tool_call_id", id)
+                            .put("name", name)
+                            .put("content", result.toString())
+                    )
+                }
+                return@repeat
+            }
+
+            history.add(JSONObject().put("role", "assistant").put("content", contentText))
+            trimHistory(history)
+            return AgentResult(contentText.ifBlank { "할 말을 만들지 못했어." }, notes, true, lastModel)
+        }
+
+        trimHistory(history)
+        return AgentResult(
+            "작업이 너무 길어져서 $MAX_ROUNDS 단계에서 멈췄어. 하던 일을 다시 말해 줘.",
+            notes,
+            false,
+            lastModel
+        )
+    }
+
+    private fun describeCall(name: String, args: JSONObject): String {
+        val extra = when (name) {
+            "read_screen" -> "화면 읽기"
+            "tap" -> "(" + args.optInt("x") + ", " + args.optInt("y") + ")"
+            "swipe" -> "밀기"
+            "scroll" -> args.optString("direction")
+            "type" -> args.optString("text").take(20)
+            "key" -> args.optString("name")
+            "open_app" -> args.optString("app", args.optString("text"))
+            "open_url" -> args.optString("url", args.optString("text"))
+            "play_youtube" -> args.optString("query", args.optString("text"))
+            else -> ""
+        }
+        return if (extra.isBlank()) name else "$name · $extra"
+    }
+
+    /** UI·HUD에 바로 보여 줄 진행 문구. */
+    private fun statusFor(name: String, args: JSONObject): String = when (name) {
+        "read_screen" -> "화면 보는 중…"
+        "open_app" -> "'" + args.optString("app", args.optString("text")).take(16) + "' 여는 중…"
+        "open_url" -> "주소 여는 중…"
+        "tap" -> "(" + args.optInt("x") + ", " + args.optInt("y") + ") 누르는 중…"
+        "swipe" -> "밀어 넘기는 중…"
+        "scroll" -> when (args.optString("direction").lowercase()) {
+            "up" -> "위로 스크롤하는 중…"
+            "down" -> "아래로 스크롤하는 중…"
+            else -> "스크롤하는 중…"
+        }
+        "type" -> "'" + args.optString("text").take(16) + "' 입력 중…"
+        "key" -> "키 누르는 중…"
+        "play_youtube" -> "유튜브에서 '" + args.optString("query", args.optString("text")).take(16) + "' 찾는 중…"
+        else -> "처리 중…"
+    }
+
+    private fun trimHistory(history: MutableList<JSONObject>) {
+        while (history.size > MAX_HISTORY) {
+            if (history.isNotEmpty()) history.removeAt(0)
+            while (history.isNotEmpty() && !isPlainUser(history[0])) history.removeAt(0)
+        }
+    }
+
+    private fun isPlainUser(message: JSONObject): Boolean =
+        message.optString("role") == "user" && message.has("content")
+
+    // ------------------------------------------------------------------ HTTP
+
+    private suspend fun callWithFallback(
+        apiKey: String,
+        preferred: String,
+        bodyTemplate: JSONObject,
+        onStatus: (String) -> Unit
+    ): Attempt = withContext(Dispatchers.IO) {
+        val ordered = ArrayList<String>()
+        val pref = preferred.trim().ifBlank { DEFAULT_MODEL }
+        ordered.add(pref)
+        for (m in FALLBACK_MODELS) if (!ordered.contains(m)) ordered.add(m)
+
+        var lastCode = 0
+        var lastReason = ""
+        var lastModel = pref
+        var rateLimited = false
+        var maxRetryAfter = 0L
+        val failures = ArrayList<String>()
+
+        for ((index, model) in ordered.withIndex()) {
+            if (index > 0) onStatus("다른 모델로 재시도 중…")
+            val body = JSONObject(bodyTemplate.toString()).put("model", model)
+            val attempt = callModel(apiKey, model, body)
+            lastModel = model
+            if (attempt.ok) return@withContext attempt
+            lastCode = attempt.code
+            lastReason = attempt.reason
+            failures.add("$model → ${attempt.reason}")
+
+            if (attempt.code == 401) {
+                // 키 오류는 모델을 바꿔도 같다.
+                return@withContext Attempt(
+                    false, null, model, 401,
+                    "Groq API 키가 올바르지 않아 (401). 설정에서 Groq API 키를 다시 확인해 줘.",
+                    0, false
+                )
+            }
+            if (attempt.code == 400 || attempt.code == 403 || attempt.code == 422) {
+                return@withContext Attempt(
+                    false, null, model, attempt.code,
+                    "Groq 요청 오류 (${attempt.code}): ${attempt.reason}",
+                    0, false
+                )
+            }
+            if (attempt.code == 429) {
+                rateLimited = true
+                if (attempt.retryAfter > maxRetryAfter) maxRetryAfter = attempt.retryAfter
+            }
+            // 404(모델 없음)·429(한도)·5xx·네트워크 오류는 다음 모델로 순차 폴백한다.
+        }
+
+        val reason = if (rateLimited) {
+            val waitText = if (maxRetryAfter > 0) "${maxRetryAfter}초 뒤에" else "잠시 뒤에"
+            val retryHeader = if (maxRetryAfter > 0) "retry-after ${maxRetryAfter}초" else "retry-after 없음"
+            "Groq 무료 한도 초과 (429): 분당/일일 요청 한도에 걸렸어. ($retryHeader) — $waitText 다시 시도해 줘."
+        } else {
+            val head = if (lastCode > 0) "Groq 오류 ($lastCode)" else "Groq 오류"
+            "$head: 모델 ${ordered.size}개 모두 실패 (마지막: $lastReason)"
+        }
+        Attempt(
+            false, null, lastModel, lastCode,
+            reason + "\n" + failures.distinct().joinToString("\n") { "· $it" },
+            maxRetryAfter, false
+        )
+    }
+
+    private fun callModel(apiKey: String, model: String, body: JSONObject): Attempt {
+        var connection: HttpURLConnection? = null
+        return try {
+            val endpoint = URL(ENDPOINT)
+            connection = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT
+                readTimeout = READ_TIMEOUT
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Authorization", "Bearer $apiKey")
+                setRequestProperty("Accept", "application/json")
+            }
+            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val raw = stream?.bufferedReader()?.use { it.readText() } ?: ""
+
+            if (code !in 200..299) {
+                val retryAfter = parseRetrySeconds(connection.getHeaderField("retry-after"), raw)
+                return Attempt(
+                    false, null, model, code,
+                    "HTTP $code - ${errorMessage(raw)}",
+                    retryAfter,
+                    code in setOf(404, 429, 500, 502, 503)
+                )
+            }
+
+            val parsed = JSONObject(raw)
+            val choices = parsed.optJSONArray("choices")
+            val message = choices?.optJSONObject(0)?.optJSONObject("message")
+                ?: return Attempt(false, null, model, code, "응답 내용을 읽지 못했어", 0, true)
+            Attempt(true, message, model, code, "", 0, false)
+        } catch (e: SocketTimeoutException) {
+            Attempt(false, null, model, 0, "타임아웃 - ${e.message ?: "응답 지연"}", 0, true)
+        } catch (e: IOException) {
+            Attempt(false, null, model, 0, "연결 오류 - ${e.message ?: "네트워크 문제"}", 0, true)
+        } catch (e: Exception) {
+            Attempt(false, null, model, 0, "오류 - ${e.message ?: "알 수 없는 오류"}", 0, true)
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    /** retry-after 헤더(초) 또는 본문의 "try again in 2.5s" 안내에서 대기 시간을 읽는다. */
+    private fun parseRetrySeconds(header: String?, raw: String): Long {
+        val h = header?.trim().orEmpty()
+        h.toLongOrNull()?.let { return it.coerceAtLeast(0L) }
+        h.toDoubleOrNull()?.let { return it.toLong().coerceAtLeast(0L) }
+        val m = Regex("(?i)try again in\\s*([0-9.]+)\\s*s").find(raw)
+        m?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { return it.toLong() + 1 }
+        return 0L
+    }
+
+    private fun errorMessage(raw: String): String {
+        val parsed = try {
+            JSONObject(raw).optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            null
+        }
+        return parsed ?: raw.trim().take(200).ifBlank { "요청 실패" }
+    }
+}

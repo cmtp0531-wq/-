@@ -46,6 +46,13 @@ object GeminiClient {
     @Volatile private var liveModelsAt = 0L
     @Volatile private var lastRefreshAt = 0L
 
+    /**
+     * v0.2.5: 사고(thinking)를 꺼서 첫 토큰까지의 시간을 줄인다.
+     * 어떤 모델이 thinkingConfig를 HTTP 400으로 거부하면 이 값을 false로 내리고
+     * 이후 요청부터는 thinkingConfig 없이 보낸다.
+     */
+    @Volatile private var thinkingAllowed = true
+
     /** 목록 조회는 첫 요청을 막지 않도록 백그라운드 스레드에서만 돌린다. */
     private val modelRefresher = Executors.newSingleThreadExecutor { r ->
         Thread(r, "nexus-model-refresh").apply { isDaemon = true }
@@ -188,6 +195,7 @@ object GeminiClient {
                 .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
                 .put("contents", contents)
                 .put("tools", TOOLS)
+            applyThinkingConfig(body)
 
             val attempt = callWithFallback(key, body, onStatus)
             if (!attempt.ok) {
@@ -405,6 +413,27 @@ object GeminiClient {
         }
     }
 
+    // ------------------------------------------------------------------ thinking 끄기 (v0.2.5)
+
+    private fun applyThinkingConfig(body: JSONObject): JSONObject {
+        if (thinkingAllowed) {
+            body.put(
+                "generationConfig",
+                JSONObject().put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+            )
+        }
+        return body
+    }
+
+    private fun hasThinkingConfig(body: JSONObject): Boolean =
+        body.optJSONObject("generationConfig")?.has("thinkingConfig") == true
+
+    private fun stripThinkingConfig(body: JSONObject): JSONObject {
+        val copy = JSONObject(body.toString())
+        copy.remove("generationConfig")
+        return copy
+    }
+
     // ------------------------------------------------------------------ HTTP
 
     private suspend fun callWithFallback(
@@ -427,7 +456,17 @@ object GeminiClient {
                 for ((index, model) in models.withIndex()) {
                     lastModel = model
                     if (index > 0 || lap > 0) onStatus("다른 모델로 재시도 중…")
-                    val attempt = callModel(apiKey, model, body)
+                    var attempt = callModel(apiKey, model, body)
+                    if (!attempt.ok && attempt.code == 400 && hasThinkingConfig(body)) {
+                        // 모델이 thinkingConfig를 거부하면(HTTP 400) 그 설정만 빼고 같은 모델로 1회 재시도한다.
+                        onStatus("모델 설정 조정 중…")
+                        val stripped = callModel(apiKey, model, stripThinkingConfig(body))
+                        if (stripped.ok) {
+                            thinkingAllowed = false
+                            return@withContext stripped
+                        }
+                        if (stripped.code == 400) attempt = stripped
+                    }
                     if (attempt.ok) return@withContext attempt
                     if (attempt.code > 0) lastCode = attempt.code
                     lastReason = attempt.reason
