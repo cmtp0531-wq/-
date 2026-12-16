@@ -33,9 +33,18 @@ class NexusAccessibilityService : AccessibilityService() {
         var instance: NexusAccessibilityService? = null
             private set
 
-        private const val MAX_ITEMS = 80
+        /**
+         * v0.2.8: NEXUS AI 앱 자체가 화면에 떠 있는지. 앱이 앞에 있을 때는 HUD 오버레이를 숨겨
+         * ChatScreen의 상태 알약(StatusPill)과 이중으로 겹치지 않게 한다.
+         * HUD는 다른 앱 위로 넘어졌을 때만 표시한다.
+         */
+        @Volatile
+        var appInForeground: Boolean = false
+
+        // v0.2.8: 화면 JSON 다이어트 — 80개 → 35개, 라벨 80자 → 48자
+        private const val MAX_ITEMS = 35
         private const val MAX_DEPTH = 60
-        private const val MAX_LABEL = 80
+        private const val MAX_LABEL = 48
         private const val QUERY_ALL = "android.permission.QUERY_ALL_PACKAGES"
 
         /** 행동 뒤 UI가 바뀔 시간. 이만큼 기다린 다음 최신 화면을 결과에 붙인다. (v0.2.4: 절반 이상 단축) */
@@ -47,7 +56,8 @@ class NexusAccessibilityService : AccessibilityService() {
             "scroll" to 260L,
             "key" to 220L,
             "type" to 180L,
-            "play_youtube" to 850L
+            "play_youtube" to 850L,
+            "set_wallpaper" to 0L
         )
 
         private val CHOSUNG = arrayOf(
@@ -109,11 +119,15 @@ class NexusAccessibilityService : AccessibilityService() {
     private var cursor: CursorOverlay? = null
     private var hud: HudOverlay? = null
 
+    /** v0.2.8: 에이전트가 지금 작업 중인지. 앱이 앞에 있으면 HUD 대신 ChatScreen 알약만 보인다. */
+    private var agentBusy = false
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         cursor = CursorOverlay(this)
-        hud = HudOverlay(this)
+        // v0.2.8: NEXUS 앱이 화면에 보이는 동안에는 HUD를 띄우지 않는다.
+        hud = HudOverlay(this) { !appInForeground }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -141,7 +155,7 @@ class NexusAccessibilityService : AccessibilityService() {
 
     // ---------------------------------------------------------------- 읽기
 
-    /** 현재 화면의 클릭 가능/글자 있는 노드를 {t, x, y, tap} 목록(최대 80개)으로 돌려준다. */
+    /** 현재 화면의 클릭 가능/글자 있는 노드를 {t, x, y, tap} 목록(최대 35개)으로 돌려준다. */
     fun readScreenJson(): JSONObject {
         val root = rootInActiveWindow
             ?: return JSONObject().put("error", "화면을 읽지 못했어. 지금 앱이 화면 읽기를 막고 있을 수 있어.")
@@ -171,6 +185,9 @@ class NexusAccessibilityService : AccessibilityService() {
      *  - 화면 밖 좌표(bottom <= 0 또는 top >= screenH, 좌우도 밖)와 안 보이는 노드는 버린다.
      *  - 80자가 넘는 긴 텍스트는 자르고 줄바꿈·연속 공백을 한 칸으로 접는다.
      *  - 같은 글자·좌표의 중복 노드는 한 번만 싣는다.
+     * v0.2.8 컨텍스트 다이어트:
+     *  - 글자·설명이 없는 노드는 클릭 가능해도 버린다(빈 라벨 t="" 노드가 JSON만 부풀렸다).
+     *  - 최대 항목 80 → 35개, 라벨 80 → 48자, 같은 글자·좌표는 tap 여부와 무관하게 한 번만.
      */
     private fun collect(node: AccessibilityNodeInfo?, out: JSONArray, seen: MutableSet<String>, depth: Int) {
         if (node == null || out.length() >= MAX_ITEMS || depth > MAX_DEPTH) return
@@ -178,18 +195,17 @@ class NexusAccessibilityService : AccessibilityService() {
             ?: node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
         val text = rawText?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotBlank() }
         val tap = node.isClickable
-        if (text != null || tap) {
+        if (text != null) {
             val rect = Rect()
             node.getBoundsInScreen(rect)
             val dm = resources.displayMetrics
             val onScreen = rect.bottom > 0 && rect.top < dm.heightPixels &&
                 rect.right > 0 && rect.left < dm.widthPixels
             if (onScreen && rect.width() > 0 && rect.height() > 0 && node.isVisibleToUser) {
-                val label = (text ?: node.viewIdResourceName?.substringAfterLast('/') ?: "")
-                    .take(MAX_LABEL)
+                val label = text.take(MAX_LABEL)
                 val cx = rect.centerX()
                 val cy = rect.centerY()
-                val key = "$label|$cx|$cy|$tap"
+                val key = "$label|$cx|$cy"
                 if (seen.add(key)) {
                     out.put(
                         JSONObject()
@@ -209,9 +225,18 @@ class NexusAccessibilityService : AccessibilityService() {
 
     // ---------------------------------------------------------------- 화면 오버레이
 
-    /** 에이전트가 화면을 조작하는 동안 가장자리 글로우 + 블래키 배지를 띄운다. */
+    /**
+     * 에이전트가 화면을 조작하는 동안 가장자리 글로우 + 블래키 배지를 띄운다.
+     * v0.2.8: NEXUS 앱이 화면에 보일 때는 띄우지 않는다(ChatScreen StatusPill과의 이중 겹침 방지).
+     */
     fun setAgentBusy(busy: Boolean) {
-        if (busy) hud?.show() else hud?.hide()
+        agentBusy = busy
+        syncHud()
+    }
+
+    /** v0.2.8: 앱 포그라운드·작업 상태가 바뀔 때 HUD 표시를 한 곳에서 결정한다. */
+    fun syncHud() {
+        if (agentBusy && !appInForeground) hud?.show() else hud?.hide()
     }
 
     /** HUD 배지 아래 칩에 지금 단계를 적는다(다른 앱 위에서도 보임). */
@@ -694,6 +719,18 @@ class NexusAccessibilityService : AccessibilityService() {
                 "open_app" -> openApp(args.optString("app", args.optString("text")))
                 "open_url" -> openUrl(args.optString("text", args.optString("url")))
                 "play_youtube" -> openYouTubeSearch(args.optString("query", args.optString("text")))
+                "set_wallpaper" -> {
+                    // v0.2.8: AI가 판단해 부를 때도 배경화면을 바로 바꾼다.
+                    val res = WallpaperHelper.setFromQuery(
+                        this,
+                        args.optString("query", args.optString("text"))
+                    )
+                    if (res.ok) {
+                        ok(true).put("message", res.reply).put("keyword", res.source)
+                    } else {
+                        err(res.reply)
+                    }
+                }
                 else -> err("알 수 없는 action: $action")
             }
         } catch (e: Exception) {

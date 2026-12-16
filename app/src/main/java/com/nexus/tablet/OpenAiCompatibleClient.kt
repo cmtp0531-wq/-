@@ -41,11 +41,12 @@ class OpenAiEngineSpec(
 
 object OpenAiCompatibleClient {
 
-    // v0.2.7: 한 모델에 오래 묶이지 않게 타임아웃 단축 (연결 8초 · 응답 15초)
-    private const val CONNECT_TIMEOUT = 8000
-    private const val READ_TIMEOUT = 15000
+    // v0.2.8: 15초는 너무 짧아 응답이 오기 전에 끊겼다 → 연결 10초 · 응답 25초로 조정.
+    private const val CONNECT_TIMEOUT = 10000
+    private const val READ_TIMEOUT = 25000
     private const val MAX_ROUNDS = 10
-    private const val MAX_HISTORY = 40
+    // v0.2.8 컨텍스트 다이어트: 매 턴 보내는 대화 기록을 최근 10개 항목으로 줄여 첫 응답을 빠르게.
+    private const val MAX_HISTORY = 10
     private const val MAX_TOKENS = 1024
 
     class AgentResult(
@@ -156,6 +157,14 @@ object OpenAiCompatibleClient {
             fn(
                 "play_youtube",
                 "유튜브에서 검색어로 영상을 찾아 검색 결과 화면을 연다. 결과의 screen에서 첫 영상을 tap 해 재생 화면까지 들어가 확인한다.",
+                JSONObject().put("query", p("string")),
+                listOf("query")
+            )
+        )
+        .put(
+            fn(
+                "set_wallpaper",
+                "배경화면을 바꾼다. query에 원하는 이미지 키워드(예: 귀여운 고양이, 바다, 우주, 벚꽃)를 넣으면 무료 이미지 검색으로 받아 WallpaperManager로 바로 설정한다.",
                 JSONObject().put("query", p("string")),
                 listOf("query")
             )
@@ -273,6 +282,7 @@ object OpenAiCompatibleClient {
             "open_app" -> args.optString("app", args.optString("text"))
             "open_url" -> args.optString("url", args.optString("text"))
             "play_youtube" -> args.optString("query", args.optString("text"))
+            "set_wallpaper" -> args.optString("query", args.optString("text"))
             else -> ""
         }
         return if (extra.isBlank()) name else "$name · $extra"
@@ -293,6 +303,7 @@ object OpenAiCompatibleClient {
         "type" -> "'" + args.optString("text").take(16) + "' 입력 중…"
         "key" -> "키 누르는 중…"
         "play_youtube" -> "유튜브에서 '" + args.optString("query", args.optString("text")).take(16) + "' 찾는 중…"
+        "set_wallpaper" -> "배경화면 바꾸는 중…"
         else -> "처리 중…"
     }
 

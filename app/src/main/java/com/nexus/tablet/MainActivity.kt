@@ -38,8 +38,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -316,6 +319,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     override fun onResume() {
         super.onResume()
         state.accessibilityOn = NexusAccessibilityService.instance != null
+        // v0.2.8: 앱이 화면에 보이는 동안에는 HUD 오버레이를 숨겨 ChatScreen의 StatusPill 하나만 보이게 한다.
+        NexusAccessibilityService.appInForeground = true
+        NexusAccessibilityService.instance?.syncHud()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // v0.2.8: 다른 앱으로 넘어가면(또는 화면이 꺼지면) 에이전트 작업 중일 때만 HUD가 다시 뜬다.
+        NexusAccessibilityService.appInForeground = false
+        NexusAccessibilityService.instance?.syncHud()
     }
 
     override fun onInit(status: Int) {
@@ -561,6 +574,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             "4) 한 번에 해야 할 일이 명확하면 중간에 멈춰 묻지 말고 끝까지 완료한다. " +
             "5) 결제, 삭제, 전송처럼 되돌리기 어려운 동작만 실행 전에 사용자에게 먼저 묻는다. " +
             "6) 도구가 오류를 돌려주면 실행했다고 말하지 말고 사유를 짧게 알린다.\n" +
+            "7) 배경화면을 바꿔 달라는 요청이면 set_wallpaper(query='검색어')를 불러라. 검색어는 고양이·강아지·바다·우주·산·야경·벚꽃 같은 짧은 키워드로.\n" +
             "성격: $persona"
     }
 
@@ -574,7 +588,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     JSONObject().put("action", "play_youtube")
                         .put("query", args.optString("query", args.optString("text")))
                 ) ?: notReady()
-                "tap", "swipe", "scroll", "type", "key", "open_app", "open_url" -> {
+                "tap", "swipe", "scroll", "type", "key", "open_app", "open_url", "set_wallpaper" -> {
                     val a = JSONObject(args.toString())
                     a.put("action", name)
                     service?.deviceAction(a) ?: notReady()
@@ -597,6 +611,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             "4) 한 번에 해야 할 일이 명확하면 중간에 멈춰 묻지 말고 끝까지 완료한다. " +
             "5) 결제, 삭제, 전송처럼 되돌리기 어려운 동작만 실행 전에 사용자에게 먼저 묻는다. " +
             "6) 도구가 오류를 돌려주면 실행했다고 말하지 말고 사유를 짧게 알린다.\n" +
+            "7) 배경화면을 바꿔 달라는 요청이면 device_action(action='set_wallpaper', text='검색어')를 불러라. 검색어는 고양이·강아지·바다·우주·산·야경·벚꽃 같은 짧은 키워드로.\n" +
             "성격: $persona"
     }
 
@@ -1098,7 +1113,15 @@ private fun ChatScreen(
         label = "blackySize"
     )
 
-    Column(Modifier.fillMaxSize().background(BG)) {
+    // v0.2.8: 시스템 상태바·네비게이션바·키보드(IME) 인셋을 항상 피해 상단바가 시계/날짜와 겹치지 않게 한다.
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(BG)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
 
         // ── 상단 바 (ChatGPT 스타일): 좌측 설정 + 제어 점 · 가운데 모델 스위처 · 우측 새 대화
         Box(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)) {
@@ -1443,6 +1466,7 @@ private fun summarizeTools(notes: List<String>): String {
             "read_screen" -> "화면 읽기"
             "device_action" -> "기기 조작"
             "play_youtube" -> "유튜브 재생"
+            "set_wallpaper" -> "배경화면 바꾸기"
             "get_time" -> "시간 확인"
             "set_timer" -> "타이머"
             else -> headPart
@@ -1752,7 +1776,9 @@ private fun SettingsSheet(
     var voiceTab by remember { mutableStateOf(state.engine) }
 
     Column(
-        Modifier.fillMaxSize().background(BG).verticalScroll(rememberScrollState())
+        Modifier.fillMaxSize().background(BG)
+            .statusBarsPadding().navigationBarsPadding().imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -1909,7 +1935,7 @@ private fun SettingsSheet(
                     )
                     Text(
                         "Google AI Studio(aistudio.google.com)에서 무료로 발급받는 키야. " +
-                            "503·429가 나면 실패한 모델을 건너뛰고 최대 3개 모델만 빠르게 시도해(15초 타임아웃).",
+                            "503·429가 나면 실패한 모델을 건너뛰고 최대 3개 모델만 빠르게 시도해(25초 타임아웃).",
                         color = TEXT_DIM,
                         fontSize = 11.sp
                     )
@@ -2155,7 +2181,7 @@ private fun SettingsSheet(
             )
         }
         Text(
-            "NEXUS AI · v0.2.7",
+            "NEXUS AI · v0.2.8",
             color = TEXT_DIM.copy(alpha = 0.6f),
             fontSize = 10.sp,
             modifier = Modifier.fillMaxWidth(),

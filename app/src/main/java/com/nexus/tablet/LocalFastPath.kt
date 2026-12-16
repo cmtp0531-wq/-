@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.provider.Settings
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * v0.2.5: Gemini/Groq 서버 왕복 0회로 바로 처리하는 로컬 직통 경로.
@@ -160,6 +162,50 @@ object LocalFastPath {
         }
     }
 
+    // ---------------------------------------------------------------- v0.2.8 배경화면 바꾸기
+
+    private val WALLPAPER_TRIGGER = Regex("(?:배경|바탕)\\s*화면")
+    private val WALLPAPER_VERB = Regex("(바꿔|바꾸어|바꾸|설정\\s*해|변경\\s*해|변경|해\\s*줘|해줘|해\\s*봐)")
+    private val WALLPAPER_SETTING_END = Regex("설정\\s*$")
+
+    /**
+     * "배경화면 바꿔줘", "귀여운 고양이로 배경화면 바꿔줘", "배경화면을 바다로 설정해줘" 같은 요청에서
+     * 검색 키워드만 뽑는다. 배경화면 얘기가 아니거나 바꾸라는 말이 없으면 null.
+     */
+    private fun matchWallpaper(prompt: String): String? {
+        val raw = prompt.trim()
+        if (!WALLPAPER_TRIGGER.containsMatchIn(raw)) return null
+        // "배경화면 설정 열어" 같은 설정 화면 열기는 제외 — 바꾸라는 말이 있어야 한다.
+        if (!WALLPAPER_VERB.containsMatchIn(raw) && !WALLPAPER_SETTING_END.containsMatchIn(raw)) return null
+
+        var q = raw
+        // 1) 앞에 붙은 "배경화면을/바탕화면 "
+        q = q.replace(
+            Regex("^(?:내\\s*)?(?:배경\\s*화면|바탕\\s*화면)\\s*(?:을|를|은|는|으로|로|에)?\\s*"),
+            ""
+        )
+        // 2) 끝에 붙은 "(으)로 배경화면 (좀) 바꿔줘 / 설정해줘 / 해줘"
+        q = q.replace(
+            Regex(
+                "\\s*(?:으로|로)?\\s*(?:배경\\s*화면|바탕\\s*화면)?\\s*(?:을|를)?\\s*(?:좀\\s*)?" +
+                    "(?:바꿔\\s*줘|바꿔\\s*주세요|바꿔\\s*봐|바꿔|바꾸어\\s*줘|설정\\s*해\\s*줘|설정\\s*해\\s*주세요|설정해|설정" +
+                    "|변경\\s*해\\s*줘|변경해|해\\s*줘|해줘|해\\s*봐)$"
+            ),
+            ""
+        )
+        // 3) 문장 중간에 남은 동사·"배경화면"·조사 제거
+        q = q.replace(
+            Regex("(바꿔\\s*줘|바꿔\\s*주세요|바꿔|바꾸어\\s*줘|설정\\s*해\\s*줘|설정\\s*해|설정해|설정|변경\\s*해\\s*줘|변경해|해\\s*줘|해줘)"),
+            " "
+        )
+        q = q.replace(WALLPAPER_TRIGGER, " ")
+        // 앞·뒤에 남은 조사만 떼낸다. ("고양이"의 "이"처럼 단어 일부를 떼지 않게 공백 뒤 조사만)
+        q = q.replace(Regex("^(?:을|를|은|는|이|가|으로|로|에)\\s+"), "")
+        q = q.replace(Regex("\\s*(?:으로|로)\\s*$"), "")
+        q = q.replace(Regex("\\s+"), " ").trim()
+        return q
+    }
+
     // ---------------------------------------------------------------- 진입점
 
     /**
@@ -224,6 +270,26 @@ object LocalFastPath {
                     VolumeAction.MUTE -> "음소거했어."
                 }
                 return Result(reply, "로컬 직통 · ${action.note}")
+            }
+        }
+
+        // 1-d) v0.2.8 배경화면 바꾸기 — AI 왕복 없이 무료 이미지 검색(Wikimedia Commons → LoremFlickr) → WallpaperManager
+        //      네트워크 호출이라 IO 스레드에서 돌린다. (handle은 suspend fun)
+        matchWallpaper(raw)?.let { query ->
+            service.setAgentBusy(true)
+            onStatus("배경화면 바꾸는 중…")
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    WallpaperHelper.setFromQuery(service, query)
+                }
+                val note = if (res.ok && res.source.isNotBlank()) {
+                    "로컬 직통 · 배경화면 '${res.source}'"
+                } else {
+                    "로컬 직통 · 배경화면"
+                }
+                return Result(res.reply, note)
+            } finally {
+                service.setAgentBusy(false)
             }
         }
 

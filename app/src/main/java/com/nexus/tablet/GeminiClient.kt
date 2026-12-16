@@ -32,12 +32,13 @@ object GeminiClient {
         "gemini-3.8-flash"
     )
     private val RETRY_CODES = setOf(503, 429, 500, 404)
-    // v0.2.7: 한 모델에 45초씩 매달리지 않게 타임아웃을 줄이고, 503/429 재시도 횟수도 줄였다.
-    private const val CONNECT_TIMEOUT = 8000
-    private const val READ_TIMEOUT = 15000
+    // v0.2.8: 15초는 너무 짧아 flash-lite/flash 모델이 전부 timeout 났다 → 연결 10초 · 응답 25초로 조정.
+    private const val CONNECT_TIMEOUT = 10000
+    private const val READ_TIMEOUT = 25000
     private const val LIST_TIMEOUT = 12000
     private const val MAX_ROUNDS = 10
-    private const val MAX_HISTORY = 40
+    // v0.2.8 컨텍스트 다이어트: 매 턴 보내는 대화 기록을 최근 10개 항목으로 줄여 첫 응답을 빠르게.
+    private const val MAX_HISTORY = 10
     private const val MAX_MODELS = 3
     private const val MAX_LAPS = 1
     private const val BACKOFF_MIN = 700L
@@ -114,7 +115,8 @@ object GeminiClient {
                             "description",
                             "태블릿 조작. action: tap(x,y) swipe(x,y,x2,y2) scroll(direction: up/down/left/right) " +
                                 "type(text, submit=true면 입력 뒤 검색·전송까지) key(name: back/home/recents/enter) " +
-                                "open_app(app: 앱 이름·줄임말·패키지명) open_url(text: 주소) play_youtube(query: 유튜브 검색 결과 열기). " +
+                                "open_app(app: 앱 이름·줄임말·패키지명) open_url(text: 주소) play_youtube(query: 유튜브 검색 결과 열기) " +
+                                "set_wallpaper(text: 배경화면 검색어, 예: 고양이·바다·우주·벚꽃). " +
                                 "실행 결과에는 곧바로 최신 화면(screen.items)이 함께 들어 있다. 화면이 늦게 바뀌어 보일 때만 wait(ms)를 줘서 더 기다린다."
                         )
                         .put(

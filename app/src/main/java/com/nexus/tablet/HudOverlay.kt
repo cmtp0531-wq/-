@@ -36,7 +36,11 @@ import kotlin.math.sin
  *
  * 터치를 가로채지 않도록 FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE 로만 띄운다.
  */
-internal class HudOverlay(private val service: AccessibilityService) {
+internal class HudOverlay(
+    private val service: AccessibilityService,
+    /** v0.2.8: 지금 HUD를 띄워도 되는지. NEXUS 앱이 화면에 보일 때는 false라 ChatScreen StatusPill과 겹치지 않는다. */
+    private val canShow: () -> Boolean = { true }
+) {
 
     private val density = service.resources.displayMetrics.density
     private fun dp(v: Float) = v * density
@@ -71,6 +75,11 @@ internal class HudOverlay(private val service: AccessibilityService) {
         wanted = true
         statusText = ""
         view.setStatus("")
+        if (!canShow()) {
+            // v0.2.8: 앱이 앞에 떠 있으면 HUD를 띄우지 않는다(알약 이중 겹침 방지).
+            hide()
+            return
+        }
         if (!attached) {
             val manager = wm ?: return
             view.alpha = 0f
