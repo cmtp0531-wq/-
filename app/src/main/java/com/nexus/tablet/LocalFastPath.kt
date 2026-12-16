@@ -1,5 +1,9 @@
 package com.nexus.tablet
 
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.provider.Settings
 import kotlinx.coroutines.delay
 
 /**
@@ -115,6 +119,47 @@ object LocalFastPath {
         return app
     }
 
+    // ---------------------------------------------------------------- v0.2.7 즉시 설정·볼륨 (서버 왕복 0회)
+
+    private enum class VolumeAction(val note: String) {
+        UP("볼륨 올리기"),
+        DOWN("볼륨 내리기"),
+        MUTE("음소거")
+    }
+
+    private val VOLUME_WORDS: Map<String, VolumeAction> = buildMap {
+        for (w in listOf("볼륨올려", "볼륨높여", "볼륨키워", "볼륨업", "소리올려", "소리키워", "음량올려", "음량높여")) put(w, VolumeAction.UP)
+        for (w in listOf("볼륨내려", "볼륨줄여", "볼륨낮춰", "볼륨다운", "소리내려", "소리줄여", "음량내려", "음량줄여")) put(w, VolumeAction.DOWN)
+        for (w in listOf("음소거", "무음", "무음모드", "볼륨음소거", "소리꺼", "소리음소거", "볼륨꺼")) put(w, VolumeAction.MUTE)
+    }
+
+    /** "볼륨 올려줘", "소리 키워", "음소거해줘" 같은 즉시 볼륨 명령. */
+    private fun volumeOf(prompt: String): VolumeAction? {
+        val c = compact(prompt)
+        VOLUME_WORDS[c]?.let { return it }
+        for (suffix in listOf("해줘", "해주세요", "해", "줘")) {
+            if (c.endsWith(suffix) && c.length > suffix.length) {
+                VOLUME_WORDS[c.removeSuffix(suffix)]?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** "와이파이 설정", "블루투스 설정" 같은 즉시 설정 화면 이동. */
+    private fun settingOf(prompt: String): Pair<String, Intent>? {
+        var c = compact(prompt)
+        for (suffix in listOf("열어줘", "열어주세요", "열어", "켜줘", "켜", "들어가줘", "들어가", "보여줘", "해줘")) {
+            if (c.endsWith(suffix) && c.length > suffix.length) c = c.removeSuffix(suffix)
+        }
+        return when (c) {
+            "와이파이설정", "와이파이", "wifi설정", "wifi", "wi-fi설정", "wi-fi", "무선네트워크설정" ->
+                "와이파이 설정" to Intent(Settings.ACTION_WIFI_SETTINGS)
+            "블루투스설정", "블루투스", "bluetooth설정", "bluetooth", "블투설정", "블투" ->
+                "블루투스 설정" to Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+            else -> null
+        }
+    }
+
     // ---------------------------------------------------------------- 진입점
 
     /**
@@ -147,6 +192,38 @@ object LocalFastPath {
                 return Result(c.reply, "로컬 직통 · ${c.note}")
             } finally {
                 service.setAgentBusy(false)
+            }
+        }
+
+        // 1-b) v0.2.7 즉시 설정 화면 이동 — 서버 0회
+        settingOf(raw)?.let { (label, intent) ->
+            return try {
+                service.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                Result("$label 열었어.", "로컬 직통 · $label")
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        // 1-c) v0.2.7 즉시 볼륨 제어 — AudioManager 직접 호출 (서버 0회)
+        volumeOf(raw)?.let { action ->
+            val audio = service.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (audio != null) {
+                val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val before = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                when (action) {
+                    VolumeAction.UP -> audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                    VolumeAction.DOWN -> audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                    VolumeAction.MUTE -> audio.setStreamVolume(AudioManager.STREAM_MUSIC, 0, AudioManager.FLAG_SHOW_UI)
+                }
+                val now = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val pct = now * 100 / max
+                val reply = when (action) {
+                    VolumeAction.UP -> if (now == before) "이미 최대 볼륨이야." else "볼륨 올렸어. (${pct}%)"
+                    VolumeAction.DOWN -> if (now == before) "이미 최소 볼륨이야." else "볼륨 내렸어. (${pct}%)"
+                    VolumeAction.MUTE -> "음소거했어."
+                }
+                return Result(reply, "로컬 직통 · ${action.note}")
             }
         }
 

@@ -1,7 +1,9 @@
 package com.nexus.tablet
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,15 +32,16 @@ object GeminiClient {
         "gemini-3.8-flash"
     )
     private val RETRY_CODES = setOf(503, 429, 500, 404)
-    private const val CONNECT_TIMEOUT = 20000
-    private const val READ_TIMEOUT = 45000
+    // v0.2.7: 한 모델에 45초씩 매달리지 않게 타임아웃을 줄이고, 503/429 재시도 횟수도 줄였다.
+    private const val CONNECT_TIMEOUT = 8000
+    private const val READ_TIMEOUT = 15000
     private const val LIST_TIMEOUT = 12000
     private const val MAX_ROUNDS = 10
     private const val MAX_HISTORY = 40
-    private const val MAX_MODELS = 6
-    private const val MAX_LAPS = 2
-    private const val BACKOFF_MIN = 1200L
-    private const val BACKOFF_EXTRA = 800L
+    private const val MAX_MODELS = 3
+    private const val MAX_LAPS = 1
+    private const val BACKOFF_MIN = 700L
+    private const val BACKOFF_EXTRA = 400L
     private const val CACHE_MS = 30 * 60 * 1000L
 
     /** /v1beta/models 응답을 이 시간 동안 재사용한다. */
@@ -454,8 +457,11 @@ object GeminiClient {
 
             while (lap < MAX_LAPS) {
                 for ((index, model) in models.withIndex()) {
+                    // v0.2.7: 정지(■) 버튼으로 취소하면 다음 모델로 넘어가기 전에 바로 멈춘다.
+                    if (!isActive) throw CancellationException("cancelled")
                     lastModel = model
-                    if (index > 0 || lap > 0) onStatus("다른 모델로 재시도 중…")
+                    // v0.2.7: 왜 재시도하는지 직전 실패 코드를 같이 보여 준다 (503, 429 등).
+                    if (index > 0 || lap > 0) onStatus("다른 모델로 재시도 중 (${if (lastCode > 0) lastCode else "연결 오류"})…")
                     var attempt = callModel(apiKey, model, body)
                     if (!attempt.ok && attempt.code == 400 && hasThinkingConfig(body)) {
                         // 모델이 thinkingConfig를 거부하면(HTTP 400) 그 설정만 빼고 같은 모델로 1회 재시도한다.

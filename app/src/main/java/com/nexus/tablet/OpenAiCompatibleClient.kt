@@ -1,6 +1,8 @@
 package com.nexus.tablet
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -39,8 +41,9 @@ class OpenAiEngineSpec(
 
 object OpenAiCompatibleClient {
 
-    private const val CONNECT_TIMEOUT = 15000
-    private const val READ_TIMEOUT = 30000
+    // v0.2.7: 한 모델에 오래 묶이지 않게 타임아웃 단축 (연결 8초 · 응답 15초)
+    private const val CONNECT_TIMEOUT = 8000
+    private const val READ_TIMEOUT = 15000
     private const val MAX_ROUNDS = 10
     private const val MAX_HISTORY = 40
     private const val MAX_TOKENS = 1024
@@ -325,7 +328,10 @@ object OpenAiCompatibleClient {
         val failures = ArrayList<String>()
 
         for ((index, model) in ordered.withIndex()) {
-            if (index > 0) onStatus("다른 모델로 재시도 중…")
+            // v0.2.7: 정지(■) 버튼으로 취소하면 다음 모델로 넘어가기 전에 바로 멈춘다.
+            if (!isActive) throw CancellationException("cancelled")
+            // v0.2.7: 왜 재시도하는지 직전 실패 코드를 같이 보여 준다 (503, 429 등).
+            if (index > 0) onStatus("다른 모델로 재시도 중 (${if (lastCode > 0) lastCode else "연결 오류"})…")
             val body = JSONObject(bodyTemplate.toString()).put("model", model)
             val attempt = callModel(spec, apiKey, model, body)
             lastModel = model

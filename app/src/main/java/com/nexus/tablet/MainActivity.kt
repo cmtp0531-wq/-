@@ -19,6 +19,7 @@ import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -27,6 +28,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,21 +37,24 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -78,18 +83,23 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -99,17 +109,19 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// v0.2.2 팔레트 — 올블랙 + 다크 카드 + 시안/인디고 액센트
-private val BG = Color(0xFF000000)
-private val CARD = Color(0xFF111318)
-private val CARD_SOFT = Color(0xFF0C0E13)
-private val BORDER = Color(0xFF222633)
-private val ACCENT = Color(0xFF38BDF8)
-private val ACCENT2 = Color(0xFF818CF8)
+// v0.2.7 팔레트 — ChatGPT 다크 모드 톤 (모노크롬 + 상태색 민트/주황만 포인트)
+private val BG = Color(0xFF0D0D0D)
+private val CARD = Color(0xFF171717)
+private val CARD_SOFT = Color(0xFF212121)
+private val BORDER = Color(0xFF2E2E2E)
+private val ACCENT = Color(0xFFECECEC)
+private val ACCENT2 = Color(0xFFB4B4B4)
+private val ACCENT_BTN = Color(0xFFFFFFFF)
+private val ON_ACCENT = Color(0xFF0D0D0D)
 private val MINT = Color(0xFF5CF2D0)
-private val TEXT_MAIN = Color(0xFFF2F4F8)
-private val TEXT_DIM = Color(0xFF7C8699)
-private val USER_BUBBLE = Color(0xFF17202F)
+private val TEXT_MAIN = Color(0xFFECECEC)
+private val TEXT_DIM = Color(0xFF9B9B9B)
+private val USER_BUBBLE = Color(0xFF2F2F2F)
 private val WARN = Color(0xFFFFA726)
 
 private const val IDLE_TEXT = "대기 중"
@@ -132,6 +144,14 @@ private val PERSONA_PRESETS = listOf(
     "친근" to "편하고 따뜻한 친구 같은 말투. 가끔 가볍게 농담한다."
 )
 private val DEFAULT_PERSONA = PERSONA_PRESETS[0].second
+
+// v0.2.7 빈 화면 2×2 추천 칩 — 한 번 누르면 바로 전송한다.
+private val QUICK_ACTIONS = listOf(
+    "유튜브에서 이무진 틀어줘",
+    "카톡 열어",
+    "알림창 열어",
+    "오늘 뭐 할까"
+)
 
 class ChatMessage(val id: Long, val who: String, val text: String)
 
@@ -187,6 +207,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var emptyTries = 0
     private var seq = 0L
     private var blacky: WebView? = null
+
+    /** v0.2.7: 진행 중인 답변 코루틴. 정지(■) 버튼을 누르면 이 잡을 취소한다. */
+    private var currentJob: Job? = null
 
     private val audioPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -282,6 +305,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             state.accessibilityOn = NexusAccessibilityService.instance != null
                         },
                         onOpenAccessibility = { openAccessibilitySettings() },
+                        onCancel = { cancelCurrent() },
                         onBlackyReady = { web -> blacky = web }
                     )
                 }
@@ -345,6 +369,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun clearConversation() {
+        currentJob?.cancel()
+        currentJob = null
+        state.busy = false
+        NexusAccessibilityService.instance?.setAgentBusy(false)
+        setAgentState("idle")
         state.messages.clear()
         history.clear()
         groqHistory.clear()
@@ -360,33 +389,61 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         add("나", prompt)
         state.status = "생각 중…"
         setAgentState("thinking")
-        scope.launch {
-            // v0.2.6: 서버 왕복 없이 바로 되는 명령은 AI 엔진 종류와 무관하게 로컬 직통(LocalFastPath)이 먼저 처리한다.
-            val service = NexusAccessibilityService.instance
-            val fast = if (service != null) {
-                try {
-                    LocalFastPath.handle(prompt, service) { status ->
-                        state.status = status
-                        service.setHudStatus(status)
+        currentJob = scope.launch {
+            try {
+                // v0.2.6: 서버 왕복 없이 바로 되는 명령은 AI 엔진 종류와 무관하게 로컬 직통(LocalFastPath)이 먼저 처리한다.
+                val service = NexusAccessibilityService.instance
+                val fast = if (service != null) {
+                    try {
+                        LocalFastPath.handle(prompt, service) { status ->
+                            state.status = status
+                            service.setHudStatus(status)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
                     }
-                } catch (e: Exception) {
+                } else {
                     null
                 }
-            } else {
-                null
-            }
-            if (fast != null) {
-                if (fast.note.isNotBlank()) add("도구", fast.note)
-                add("NEXUS", fast.reply)
+                if (fast != null) {
+                    ensureActive()
+                    if (fast.note.isNotBlank()) add("도구", fast.note)
+                    add("NEXUS", fast.reply)
+                    state.busy = false
+                    currentJob = null
+                    finishTurn(fast.reply, withVoice)
+                    return@launch
+                }
+                val answer = ask(prompt)
+                ensureActive()
+                add("NEXUS", answer)
                 state.busy = false
-                finishTurn(fast.reply, withVoice)
-                return@launch
+                currentJob = null
+                finishTurn(answer, withVoice)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state.busy = false
+                currentJob = null
+                state.status = IDLE_TEXT
+                setAgentState("idle")
+                add("안내", "오류가 났어: ${e.message ?: "알 수 없는 오류"}")
             }
-            val answer = ask(prompt)
-            add("NEXUS", answer)
-            state.busy = false
-            finishTurn(answer, withVoice)
         }
+    }
+
+    /** v0.2.7: 실행 중 정지(■) 버튼. 진행 중인 답변 요청을 즉시 취소하고 대기 상태로 돌린다. */
+    private fun cancelCurrent() {
+        if (!state.busy) return
+        currentJob?.cancel()
+        currentJob = null
+        NexusAccessibilityService.instance?.setAgentBusy(false)
+        state.busy = false
+        state.status = IDLE_TEXT
+        setAgentState("idle")
+        add("안내", "작업을 중단했어.")
     }
 
     /**
@@ -436,6 +493,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 },
                 executor = { name, args -> runTool(name, args) }
             )
+        } catch (e: CancellationException) {
+            service?.setAgentBusy(false)
+            throw e
         } catch (e: Exception) {
             service?.setAgentBusy(false)
             return "오류가 났어: ${e.message ?: "알 수 없는 오류"}"
@@ -475,6 +535,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 },
                 executor = { name, args -> runOpenAiTool(name, args) }
             )
+        } catch (e: CancellationException) {
+            service?.setAgentBusy(false)
+            throw e
         } catch (e: Exception) {
             service?.setAgentBusy(false)
             return "오류가 났어: ${e.message ?: "알 수 없는 오류"}"
@@ -968,7 +1031,7 @@ private fun NexusTheme(content: @Composable () -> Unit) {
         colorScheme = darkColorScheme(
             primary = ACCENT,
             secondary = ACCENT2,
-            onPrimary = Color(0xFF04141C),
+            onPrimary = ON_ACCENT,
             background = BG,
             surface = CARD,
             onBackground = TEXT_MAIN,
@@ -981,16 +1044,33 @@ private fun NexusTheme(content: @Composable () -> Unit) {
 @Composable
 private fun HudDot(on: Boolean, modifier: Modifier = Modifier) = Box(
     modifier
-        .size(9.dp)
+        .size(8.dp)
         .clip(CircleShape)
         .background(if (on) MINT else WARN)
 )
+
+/** v0.2.7: 상단 모델 스위처 알약에 쓰는 짧은 엔진 이름. */
+private fun aiEngineShort(engine: String): String = when (engine) {
+    AI_GROQ -> "Groq"
+    AI_NVIDIA -> "NVIDIA"
+    AI_OPENROUTER -> "OpenRouter"
+    else -> "Gemini"
+}
+
+/** v0.2.7: 해당 AI 엔진의 API 키가 들어 있는지 (엔진 탭 옆 작은 민트 점). */
+private fun aiEngineHasKey(state: UiState, engine: String): Boolean = when (engine) {
+    AI_GROQ -> state.groqKey.isNotBlank()
+    AI_NVIDIA -> state.nvidiaKey.isNotBlank()
+    AI_OPENROUTER -> state.openrouterKey.isNotBlank()
+    else -> state.geminiKey.isNotBlank()
+}
 
 @Composable
 private fun ChatScreen(
     state: UiState,
     onSend: (String) -> Unit,
     onToggleConv: () -> Unit,
+    onCancel: () -> Unit,
     onClear: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAccessibility: () -> Unit,
@@ -999,189 +1079,420 @@ private fun ChatScreen(
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val empty = state.messages.isEmpty()
-    val charWeight by animateFloatAsState(
-        targetValue = if (empty) 1.55f else 0.82f,
-        animationSpec = tween(420),
-        label = "char"
-    )
-    val chatWeight by animateFloatAsState(
-        targetValue = if (empty) 0.35f else 1f,
-        animationSpec = tween(420),
-        label = "chat"
-    )
+
+    fun submit() {
+        if (state.busy) return
+        val text = input.trim()
+        if (text.isEmpty()) return
+        input = ""
+        onSend(text)
+    }
 
     LaunchedEffect(state.messages.size) {
         if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.size - 1)
     }
 
+    val avatarSize by animateDpAsState(
+        targetValue = if (empty) 232.dp else 62.dp,
+        animationSpec = tween(380),
+        label = "blackySize"
+    )
+
     Column(Modifier.fillMaxSize().background(BG)) {
 
-        // ── 상단 바
-        Row(
-            Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp, top = 12.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "NEXUS",
-                color = TEXT_MAIN,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 4.sp
-            )
-            Spacer(Modifier.width(10.dp))
-            Box(
-                Modifier
-                    .clip(CircleShape)
-                    .clickable { onOpenAccessibility() }
-                    .padding(6.dp)
+        // ── 상단 바 (ChatGPT 스타일): 좌측 설정 + 제어 점 · 가운데 모델 스위처 · 우측 새 대화
+        Box(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)) {
+            Row(
+                Modifier.align(Alignment.CenterStart),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                HudDot(on = state.accessibilityOn)
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Filled.Settings,
+                        contentDescription = "설정",
+                        tint = TEXT_MAIN,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .clickable { onOpenAccessibility() }
+                        .padding(8.dp)
+                ) {
+                    HudDot(on = state.accessibilityOn)
+                }
             }
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = onClear) {
-                Icon(Icons.Filled.Refresh, contentDescription = "대화 지우기", tint = TEXT_DIM, modifier = Modifier.size(20.dp))
+
+            // 가운데: "NEXUS · [현재 엔진] ▾" — 누르면 설정(엔진 선택)으로 바로 이동
+            Surface(
+                color = CARD,
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, BORDER),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(50))
+                    .clickable { onOpenSettings() }
+            ) {
+                Row(
+                    Modifier.padding(start = 13.dp, end = 7.dp, top = 7.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "NEXUS · ${aiEngineShort(state.aiEngine)}",
+                        color = TEXT_MAIN,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Icon(
+                        Icons.Filled.ArrowDropDown,
+                        contentDescription = "AI 엔진 바꾸기",
+                        tint = TEXT_DIM,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Filled.Settings, contentDescription = "설정", tint = TEXT_DIM, modifier = Modifier.size(20.dp))
+
+            Row(Modifier.align(Alignment.CenterEnd)) {
+                IconButton(onClick = onClear, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = "새 대화",
+                        tint = TEXT_MAIN,
+                        modifier = Modifier.size(23.dp)
+                    )
+                }
             }
         }
 
-        // ── 가운데 블래키
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .weight(charWeight)
+        // ── 블래키: 빈 화면에선 크게, 대화가 시작되면 작은 원형 아바타로 접힌다. 탭하면 음성 대화 토글.
+        Column(
+            Modifier.fillMaxWidth().padding(top = if (empty) 4.dp else 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            BlackyCharacter(onReady = onBlackyReady)
-            // WebView가 터치를 먹으므로, 탭은 위에 덮은 투명 레이어에서 받는다.
+            val avatarShape = if (empty) RoundedCornerShape(34.dp) else CircleShape
             Box(
                 Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) { detectTapGestures { onToggleConv() } }
-            )
+                    .size(avatarSize)
+                    .clip(avatarShape)
+                    .background(if (empty) BG else CARD)
+                    .then(if (empty) Modifier else Modifier.border(1.dp, BORDER, CircleShape))
+            ) {
+                BlackyCharacter(onReady = onBlackyReady)
+                // WebView가 터치를 먹으므로, 탭은 위에 덮은 투명 레이어에서 받는다.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) { detectTapGestures { onToggleConv() } }
+                )
+            }
+            Spacer(Modifier.height(if (empty) 10.dp else 6.dp))
+            StatusPill(state)
             if (!state.accessibilityOn) {
+                Spacer(Modifier.height(6.dp))
                 Surface(
-                    color = Color(0xCC1A1206),
+                    color = WARN.copy(alpha = 0.10f),
                     shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, WARN.copy(alpha = 0.35f)),
+                    border = BorderStroke(1.dp, WARN.copy(alpha = 0.30f)),
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 6.dp)
+                        .clip(RoundedCornerShape(50))
                         .clickable { onOpenAccessibility() }
                 ) {
                     Text(
                         "화면 제어 꺼짐 · 눌러서 켜기",
                         color = WARN,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        fontSize = 10.5.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
             }
         }
 
-        // ── 상태 캡션
-        Text(
-            state.status,
-            color = if (state.conv) MINT else TEXT_DIM,
-            fontSize = 12.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp)
-        )
-
-        // ── 대화
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth().weight(chatWeight),
-            state = listState,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp)
-        ) {
-            if (empty) {
-                item {
-                    Text(
-                        "블래키를 눌러 말을 걸어 봐",
-                        color = TEXT_DIM.copy(alpha = 0.7f),
-                        fontSize = 12.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                    )
+        if (empty) {
+            // ── 빈 화면: "무엇을 도와줄까?" + 2×2 추천 칩
+            Column(
+                Modifier.fillMaxWidth().weight(1f).padding(horizontal = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "무엇을 도와줄까?",
+                    color = TEXT_MAIN,
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    for (i in 0 until 2) {
+                        QuickChip(QUICK_ACTIONS[i], Modifier.weight(1f)) { onSend(QUICK_ACTIONS[i]) }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    for (i in 2 until 4) {
+                        QuickChip(QUICK_ACTIONS[i], Modifier.weight(1f)) { onSend(QUICK_ACTIONS[i]) }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+            }
+        } else {
+            // ── 대화 목록: 화면 대부분을 시원하게 차지. 연속된 도구 노트는 한 알약으로 묶는다.
+            val rows = groupMessages(state.messages)
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 6.dp),
+                state = listState,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp
+                )
+            ) {
+                items(rows, key = { it.key }) { row ->
+                    when (row) {
+                        is ChatRow.Msg -> MessageRow(row.message)
+                        is ChatRow.Tools -> ToolPill(row.summary)
+                    }
                 }
             }
-            items(state.messages, key = { it.id }) { message -> MessageRow(message) }
         }
 
-        // ── 입력 바
-        Row(
-            Modifier
+        // ── 하단 입력 바: 하나의 둥근 다크그레이 알약 안에 입력 + 마이크 + 흰 원형 전송/정지
+        Surface(
+            color = USER_BUBBLE,
+            shape = RoundedCornerShape(28.dp),
+            modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 14.dp)
         ) {
-            Surface(
-                color = CARD,
-                shape = RoundedCornerShape(26.dp),
-                border = BorderStroke(1.dp, BORDER),
-                modifier = Modifier.weight(1f)
+            Row(
+                Modifier.padding(start = 18.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("NEXUS에게 말하기", color = TEXT_DIM, fontSize = 14.sp) },
-                    maxLines = 4,
-                    shape = RoundedCornerShape(26.dp),
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("메시지 입력", color = TEXT_DIM, fontSize = 15.sp) },
+                    maxLines = 5,
+                    textStyle = TextStyle(color = TEXT_MAIN, fontSize = 15.sp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submit() }),
+                    shape = RoundedCornerShape(24.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = Color.Transparent,
                         unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
                         focusedBorderColor = Color.Transparent,
                         unfocusedBorderColor = Color.Transparent,
+                        disabledBorderColor = Color.Transparent,
                         focusedTextColor = TEXT_MAIN,
                         unfocusedTextColor = TEXT_MAIN,
-                        cursorColor = ACCENT
+                        cursorColor = TEXT_MAIN,
+                        focusedPlaceholderColor = TEXT_DIM,
+                        unfocusedPlaceholderColor = TEXT_DIM
                     )
                 )
-            }
-            Spacer(Modifier.width(8.dp))
-            CircleButton(
-                onClick = onToggleConv,
-                active = state.conv,
-                content = { tint ->
-                    if (state.conv) StopGlyph(tint) else MicGlyph(tint)
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable { onToggleConv() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (state.conv) StopGlyph(TEXT_MAIN) else MicGlyph(TEXT_MAIN)
                 }
-            )
-            Spacer(Modifier.width(8.dp))
-            CircleButton(
-                onClick = {
-                    val text = input
-                    input = ""
-                    onSend(text)
-                },
-                active = false,
-                content = { tint -> Icon(Icons.Filled.Send, contentDescription = "전송", tint = tint, modifier = Modifier.size(18.dp)) }
-            )
+                Spacer(Modifier.width(4.dp))
+                // 흰색 원형 버튼: 평소 ↑ 전송 / 실행 중(busy) ■ 정지
+                Surface(
+                    color = ACCENT_BTN,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable { if (state.busy) onCancel() else submit() }
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (state.busy) {
+                            Box(
+                                Modifier
+                                    .size(11.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(ON_ACCENT)
+                            )
+                        } else {
+                            ArrowUpGlyph(ON_ACCENT)
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
+/** v0.2.7: 상태 문구를 반투명 알약으로. 동작 중(busy/conv)이면 포인트 점·테두리를 켠다. */
 @Composable
-private fun CircleButton(
-    onClick: () -> Unit,
-    active: Boolean,
-    content: @Composable (Color) -> Unit
-) {
+private fun StatusPill(state: UiState) {
+    val active = state.busy || state.conv
+    val dot = when {
+        state.conv -> MINT
+        state.busy -> ACCENT
+        else -> TEXT_DIM.copy(alpha = 0.55f)
+    }
     Surface(
-        color = if (active) ACCENT.copy(alpha = 0.16f) else CARD,
-        shape = CircleShape,
-        border = BorderStroke(1.dp, if (active) ACCENT.copy(alpha = 0.6f) else BORDER),
-        modifier = Modifier.size(50.dp).clickable { onClick() }
+        color = if (active) CARD else CARD.copy(alpha = 0.78f),
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, if (active) dot.copy(alpha = 0.45f) else BORDER.copy(alpha = 0.85f))
     ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            content(if (active) ACCENT else TEXT_MAIN)
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                state.status,
+                color = if (active) TEXT_MAIN else TEXT_DIM,
+                fontSize = 11.5.sp,
+                maxLines = 1
+            )
         }
     }
 }
 
 @Composable
-private fun MicGlyph(tint: Color) = Canvas(Modifier.size(18.dp)) {
+private fun QuickChip(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Surface(
+        color = CARD,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, BORDER),
+        modifier = modifier
+            .heightIn(min = 54.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable { onClick() }
+    ) {
+        Box(
+            Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text,
+                color = TEXT_MAIN,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 2
+            )
+        }
+    }
+}
+
+/** v0.2.7: 대화 목록 행. 연속된 "도구" 노트는 Tools 한 줄로 묶여 단일 알약으로 보인다. */
+private sealed class ChatRow {
+    abstract val key: String
+    data class Msg(val message: ChatMessage) : ChatRow() {
+        override val key: String get() = "m${message.id}"
+    }
+    data class Tools(val id: Long, val summary: String) : ChatRow() {
+        override val key: String get() = "t$id"
+    }
+}
+
+private fun groupMessages(messages: List<ChatMessage>): List<ChatRow> {
+    val out = ArrayList<ChatRow>()
+    val pending = ArrayList<String>()
+    var pendingId = -1L
+    fun flush() {
+        if (pending.isEmpty()) return
+        out.add(ChatRow.Tools(pendingId, summarizeTools(pending)))
+        pending.clear()
+        pendingId = -1L
+    }
+    for (m in messages) {
+        if (m.who == "도구") {
+            if (pending.isEmpty()) pendingId = m.id
+            pending.add(m.text)
+        } else {
+            flush()
+            out.add(ChatRow.Msg(m))
+        }
+    }
+    flush()
+    return out
+}
+
+/** 도구 노트 여러 개를 "⚡ 로컬 직통 · 유튜브" 또는 "🔧 화면 읽기 외 2건" 같은 단일 요약으로 줄인다. */
+private fun summarizeTools(notes: List<String>): String {
+    val local = notes.firstOrNull { it.trim().startsWith("로컬 직통") }
+    if (local != null) {
+        val parts = local.split("·").map { it.trim() }.filter { it.isNotEmpty() }
+        val label = if (parts.size >= 2) parts[1].substringBefore(" '").trim() else local.trim()
+        return "⚡ 로컬 직통 · $label"
+    }
+    fun pretty(note: String): String {
+        val n = note.trim()
+        val headPart = n.substringBefore(" · ").trim()
+        val rest = n.substringAfter(" · ", "").trim()
+        val label = when (headPart) {
+            "read_screen" -> "화면 읽기"
+            "device_action" -> "기기 조작"
+            "play_youtube" -> "유튜브 재생"
+            "get_time" -> "시간 확인"
+            "set_timer" -> "타이머"
+            else -> headPart
+        }
+        return if (rest.isBlank() || rest == label) label else "$label · $rest"
+    }
+    if (notes.size == 1) return "🔧 ${pretty(notes[0])}"
+    return "🔧 ${pretty(notes[0]).substringBefore(" · ")} 외 ${notes.size - 1}건"
+}
+
+/** v0.2.7: NEXUS 응답 머리에 붙는 작은 네 갈래 별(✦) 아이콘. */
+@Composable
+private fun SparkGlyph(tint: Color) = Canvas(Modifier.size(12.dp)) {
+    val w = size.width
+    val h = size.height
+    val cx = w / 2f
+    val cy = h / 2f
+    val path = androidx.compose.ui.graphics.Path().apply {
+        moveTo(cx, 0f)
+        quadraticBezierTo(cx, cy, w, cy)
+        quadraticBezierTo(cx, cy, cx, h)
+        quadraticBezierTo(cx, cy, 0f, cy)
+        quadraticBezierTo(cx, cy, cx, 0f)
+        close()
+    }
+    drawPath(path, tint)
+}
+
+/** 말풍선 위/아래에 붙는 작고 얇은 도구 실행 알약. */
+@Composable
+private fun ToolPill(text: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+        Surface(
+            color = CARD,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, BORDER)
+        ) {
+            Text(
+                text,
+                color = TEXT_DIM,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MicGlyph(tint: Color) = Canvas(Modifier.size(19.dp)) {
     val w = size.width
     val h = size.height
     val stroke = Stroke(width = w * 0.09f, cap = StrokeCap.Round)
@@ -1204,8 +1515,19 @@ private fun MicGlyph(tint: Color) = Canvas(Modifier.size(18.dp)) {
     drawLine(tint, Offset(w * 0.5f, h * 0.74f), Offset(w * 0.5f, h * 0.92f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
 }
 
+/** v0.2.7: 전송 버튼용 위쪽 화살표(↑). */
 @Composable
-private fun StopGlyph(tint: Color) = Canvas(Modifier.size(16.dp)) {
+private fun ArrowUpGlyph(tint: Color) = Canvas(Modifier.size(20.dp)) {
+    val w = size.width
+    val h = size.height
+    val sw = w * 0.125f
+    drawLine(tint, Offset(w * 0.5f, h * 0.80f), Offset(w * 0.5f, h * 0.22f), strokeWidth = sw, cap = StrokeCap.Round)
+    drawLine(tint, Offset(w * 0.24f, h * 0.48f), Offset(w * 0.5f, h * 0.22f), strokeWidth = sw, cap = StrokeCap.Round)
+    drawLine(tint, Offset(w * 0.76f, h * 0.48f), Offset(w * 0.5f, h * 0.22f), strokeWidth = sw, cap = StrokeCap.Round)
+}
+
+@Composable
+private fun StopGlyph(tint: Color, modifier: Modifier = Modifier) = Canvas(modifier.size(16.dp)) {
     drawRoundRect(
         color = tint,
         cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.width * 0.18f)
@@ -1215,82 +1537,69 @@ private fun StopGlyph(tint: Color) = Canvas(Modifier.size(16.dp)) {
 @Composable
 private fun MessageRow(message: ChatMessage) {
     val mine = message.who == "나"
-    val tool = message.who == "도구"
     val notice = message.who == "안내"
 
     when {
-        tool -> Row(
-            Modifier.fillMaxWidth().padding(vertical = 1.dp),
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Surface(
-                color = CARD_SOFT,
-                shape = RoundedCornerShape(50),
-                border = BorderStroke(1.dp, BORDER.copy(alpha = 0.7f))
-            ) {
-                Text(
-                    message.text,
-                    color = TEXT_DIM,
-                    fontSize = 10.5.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-            }
-        }
-
         notice -> Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Center
         ) {
             Surface(
-                color = Color(0xFF14100A),
+                color = WARN.copy(alpha = 0.10f),
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, WARN.copy(alpha = 0.25f)),
                 modifier = Modifier.widthIn(max = 460.dp)
             ) {
                 Text(
                     message.text,
-                    color = WARN.copy(alpha = 0.9f),
-                    fontSize = 11.sp,
+                    color = WARN.copy(alpha = 0.92f),
+                    fontSize = 11.5.sp,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
         }
 
-        else -> Row(
+        // 사용자: 오른쪽 정렬 둥근 다크그레이 말풍선 (#2F2F2F)
+        mine -> Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
+            horizontalArrangement = Arrangement.End
         ) {
-            Column(
-                horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+            Surface(
+                color = USER_BUBBLE,
+                shape = RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp),
                 modifier = Modifier.widthIn(max = 520.dp)
             ) {
-                if (!mine) {
-                    Text(
-                        "NEXUS",
-                        color = ACCENT.copy(alpha = 0.7f),
-                        fontSize = 9.5.sp,
-                        letterSpacing = 1.5.sp,
-                        modifier = Modifier.padding(start = 12.dp, bottom = 3.dp)
-                    )
-                }
-                Surface(
-                    color = if (mine) USER_BUBBLE else CARD,
-                    shape = if (mine) {
-                        RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)
-                    } else {
-                        RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp)
-                    },
-                    border = if (mine) null else BorderStroke(1.dp, BORDER)
-                ) {
-                    Text(
-                        message.text,
-                        color = TEXT_MAIN,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                    )
-                }
+                Text(
+                    message.text,
+                    color = TEXT_MAIN,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)
+                )
             }
+        }
+
+        // NEXUS: ChatGPT처럼 말풍선 박스 없이 왼쪽 정렬 본문 + 작은 별(블래키) 아이콘 & 이름
+        else -> Column(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SparkGlyph(MINT)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "NEXUS",
+                    color = TEXT_MAIN,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.5.sp
+                )
+            }
+            Spacer(Modifier.height(5.dp))
+            Text(
+                message.text,
+                color = TEXT_MAIN,
+                fontSize = 15.sp,
+                lineHeight = 23.sp,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
@@ -1328,14 +1637,14 @@ private fun BlackyCharacter(onReady: (WebView?) -> Unit) {
 
 // ---------------------------------------------------------------- 설정
 
-/** 음성 엔진 칩에 쓰는 표시 이름. */
+/** 음성 엔진 탭에 쓰는 표시 이름. */
 private fun engineTitle(engine: String): String = when (engine) {
     ENGINE_FISH -> "Fish Audio (무료 · ${FishAudioClient.MODEL})"
     ENGINE_ELEVEN -> "ElevenLabs"
     else -> "기기 기본 TTS"
 }
 
-/** v0.2.6 AI 엔진 칩에 쓰는 표시 이름. */
+/** v0.2.6 AI 엔진 표시 이름. */
 private fun aiEngineTitle(engine: String): String = when (engine) {
     AI_GROQ -> "Groq (초고속)"
     AI_NVIDIA -> "NVIDIA NIM (무료)"
@@ -1343,21 +1652,36 @@ private fun aiEngineTitle(engine: String): String = when (engine) {
     else -> "Gemini"
 }
 
+/** v0.2.7: 설정 시트의 엔진 탭. 선택 시 흰색, 키가 들어 있으면 앞에 작은 민트 점. */
 @Composable
-private fun EngineChip(text: String, picked: Boolean, onClick: () -> Unit) {
+private fun EngineTab(text: String, selected: Boolean, hasKey: Boolean, onClick: () -> Unit) {
     Surface(
-        color = if (picked) ACCENT.copy(alpha = 0.14f) else CARD_SOFT,
+        color = if (selected) ACCENT else CARD_SOFT,
         shape = RoundedCornerShape(50),
-        border = BorderStroke(1.dp, if (picked) ACCENT.copy(alpha = 0.6f) else BORDER),
-        modifier = Modifier.clickable { onClick() }
+        border = BorderStroke(1.dp, if (selected) ACCENT else BORDER),
+        modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onClick() }
     ) {
-        Text(
-            text,
-            color = if (picked) ACCENT else TEXT_DIM,
-            fontSize = 11.5.sp,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-        )
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (hasKey) {
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) Color(0xFF0E9F7A) else MINT)
+                )
+                Spacer(Modifier.width(5.dp))
+            }
+            Text(
+                text,
+                color = if (selected) ON_ACCENT else TEXT_DIM,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -1366,9 +1690,9 @@ private fun SectionLabel(text: String) {
     Text(
         text,
         color = TEXT_DIM,
-        fontSize = 10.sp,
+        fontSize = 10.5.sp,
         letterSpacing = 1.6.sp,
-        modifier = Modifier.padding(start = 4.dp, top = 6.dp)
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp)
     )
 }
 
@@ -1392,9 +1716,9 @@ private fun fieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedTextColor = TEXT_MAIN,
     focusedContainerColor = CARD_SOFT,
     unfocusedContainerColor = CARD_SOFT,
-    focusedBorderColor = ACCENT.copy(alpha = 0.5f),
+    focusedBorderColor = ACCENT.copy(alpha = 0.55f),
     unfocusedBorderColor = BORDER,
-    cursorColor = ACCENT,
+    cursorColor = TEXT_MAIN,
     focusedLabelColor = ACCENT,
     unfocusedLabelColor = TEXT_DIM
 )
@@ -1423,276 +1747,367 @@ private fun SettingsSheet(
     onOpenAccessibility: () -> Unit,
     onClose: () -> Unit
 ) {
+    // v0.2.7: 탭으로 나눠서 선택한 엔진의 입력칸만 카드 안에 딱 보여 준다.
+    var aiTab by remember { mutableStateOf(state.aiEngine) }
+    var voiceTab by remember { mutableStateOf(state.engine) }
+
     Column(
-        Modifier.fillMaxSize().background(BG).verticalScroll(rememberScrollState()).padding(20.dp),
+        Modifier.fillMaxSize().background(BG).verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = "닫기", tint = TEXT_MAIN)
+        // ── 헤더: 설정 + 닫기(✕)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("설정", color = TEXT_MAIN, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                Text("AI 엔진 · 목소리 · 캐릭터를 여기서 바꿔", color = TEXT_DIM, fontSize = 11.5.sp)
             }
-            Text("설정", color = TEXT_MAIN, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-        }
-
-        SectionLabel("AI 엔진")
-        GlassCard {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                EngineChip("Gemini", state.aiEngine == AI_GEMINI) { onAiEngine(AI_GEMINI) }
-                EngineChip("Groq (초고속)", state.aiEngine == AI_GROQ) { onAiEngine(AI_GROQ) }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                EngineChip("NVIDIA (무료)", state.aiEngine == AI_NVIDIA) { onAiEngine(AI_NVIDIA) }
-                EngineChip("OpenRouter (무료)", state.aiEngine == AI_OPENROUTER) { onAiEngine(AI_OPENROUTER) }
-            }
-            Text(
-                "지금 쓰는 AI 엔진: ${aiEngineTitle(state.aiEngine)}",
-                color = ACCENT.copy(alpha = 0.85f),
-                fontSize = 11.sp
-            )
-            OutlinedTextField(
-                value = state.groqKey,
-                onValueChange = onGroqKey,
-                label = { Text("Groq API 키") },
-                placeholder = { Text("gsk_...", color = TEXT_DIM, fontSize = 12.sp) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors()
-            )
-            OutlinedTextField(
-                value = state.groqModel,
-                onValueChange = onGroqModel,
-                label = { Text("Groq 모델") },
-                placeholder = { Text(GroqClient.DEFAULT_MODEL, color = TEXT_DIM, fontSize = 12.sp) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors()
-            )
-            Text(
-                "기본 모델 ${GroqClient.DEFAULT_MODEL} — Groq 무료 티어 대표 초고속 모델(30 RPM, 1,000 RPD, 8K TPM). " +
-                    "404/429가 나면 qwen/qwen3.8-27b → openai/gpt-oss-120b 순으로 자동 폴백해. " +
-                    "Groq API 키를 처음 넣으면 엔진이 Groq으로 자동 선택돼.",
-                color = TEXT_DIM,
-                fontSize = 11.sp
-            )
-            OutlinedTextField(
-                value = state.nvidiaKey,
-                onValueChange = onNvidiaKey,
-                label = { Text("NVIDIA NIM API 키") },
-                placeholder = { Text("nvapi-...", color = TEXT_DIM, fontSize = 12.sp) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors()
-            )
-            OutlinedTextField(
-                value = state.nvidiaModel,
-                onValueChange = onNvidiaModel,
-                label = { Text("NVIDIA 모델") },
-                placeholder = { Text(NvidiaClient.DEFAULT_MODEL, color = TEXT_DIM, fontSize = 12.sp) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors()
-            )
-            Text(
-                "기본 모델 ${NvidiaClient.DEFAULT_MODEL} — NVIDIA NIM 무료 티어(분당 40회 안팎), 도구 호출(9종)까지 그대로 돌아. " +
-                    "404/429/500/503이 나면 ${NvidiaClient.FALLBACK_MODELS.drop(1).joinToString(" → ")} 순으로 자동 폴백해. " +
-                    "키(nvapi-...)를 처음 넣으면 엔진이 NVIDIA로 자동 선택돼.",
-                color = TEXT_DIM,
-                fontSize = 11.sp
-            )
-            OutlinedTextField(
-                value = state.openrouterKey,
-                onValueChange = onOpenRouterKey,
-                label = { Text("OpenRouter API 키") },
-                placeholder = { Text("sk-or-v1-...", color = TEXT_DIM, fontSize = 12.sp) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors()
-            )
-            OutlinedTextField(
-                value = state.openrouterModel,
-                onValueChange = onOpenRouterModel,
-                label = { Text("OpenRouter 모델") },
-                placeholder = { Text(OpenRouterClient.DEFAULT_MODEL, color = TEXT_DIM, fontSize = 12.sp) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors()
-            )
-            Text(
-                "기본 모델 ${OpenRouterClient.DEFAULT_MODEL} — OpenRouter 무료 모델은 분당 20회·하루 50회까지(10달러 이상 충전하면 1,000회). " +
-                    "404/429/503이 나면 ${OpenRouterClient.FALLBACK_MODELS.drop(1).joinToString(" → ")} 순으로 자동 폴백해. " +
-                    "키(sk-or-v1-...)를 처음 넣으면 엔진이 OpenRouter로 자동 선택돼.",
-                color = TEXT_DIM,
-                fontSize = 11.sp
-            )
-        }
-
-        SectionLabel("모델 연결")
-        GlassCard {
-            OutlinedTextField(
-                value = state.geminiKey,
-                onValueChange = onGeminiKey,
-                label = { Text("Gemini API 키") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors()
-            )
-            OutlinedTextField(
-                value = state.elevenKey,
-                onValueChange = onElevenKey,
-                label = { Text("ElevenLabs API 키") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors()
-            )
-        }
-
-        SectionLabel("목소리")
-        GlassCard {
-            Text("음성 엔진", color = TEXT_MAIN, fontSize = 12.5.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                EngineChip("Fish Audio (무료)", state.engine == ENGINE_FISH) { onEngine(ENGINE_FISH) }
-                EngineChip("ElevenLabs", state.engine == ENGINE_ELEVEN) { onEngine(ENGINE_ELEVEN) }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                EngineChip("기기 기본 TTS", state.engine == ENGINE_ANDROID) { onEngine(ENGINE_ANDROID) }
-            }
-            Text(
-                "지금 쓰는 엔진: ${engineTitle(state.engine)}",
-                color = ACCENT.copy(alpha = 0.85f),
-                fontSize = 11.sp
-            )
-
-            OutlinedTextField(
-                value = state.fishKey,
-                onValueChange = onFishKey,
-                label = { Text("Fish Audio API 키") },
-                placeholder = { Text("fish_...", color = TEXT_DIM, fontSize = 12.sp) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors()
-            )
-            OutlinedTextField(
-                value = state.fishVoiceId,
-                onValueChange = onFishVoiceId,
-                label = { Text("Fish Audio 목소리 ID (reference_id)") },
-                placeholder = { Text("비우면 기본 목소리", color = TEXT_DIM, fontSize = 12.sp) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors()
-            )
-            Text(
-                "무료 모델 ${FishAudioClient.MODEL} — 비용 0원(개발자 무료 티어)이고 한국어를 그대로 읽어. " +
-                    "목소리 ID는 fish.audio에서 보이스를 열어 주소의 ID를 복사해 붙여넣으면 돼. " +
-                    "키를 넣으면 Fish Audio가 자동으로 우선 엔진이 돼.",
-                color = TEXT_DIM,
-                fontSize = 11.sp
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Surface(
+                color = CARD,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, BORDER),
+                modifier = Modifier.size(38.dp).clip(CircleShape).clickable { onClose() }
             ) {
-                PillButton(text = "Fish Audio 테스트", onClick = onTestFish, enabled = true)
-                PillButton(text = "음성 테스트", onClick = onTestVoice, enabled = true)
-            }
-
-            OutlinedTextField(
-                value = state.voiceId,
-                onValueChange = onVoiceId,
-                label = { Text("ElevenLabs Voice ID") },
-                placeholder = { Text(ElevenLabsClient.DEFAULT_VOICE_ID, color = TEXT_DIM, fontSize = 12.sp) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = fieldColors()
-            )
-            Text(
-                "ElevenLabs 기본값 ${ElevenLabsClient.DEFAULT_VOICE_ID} (Rachel). 공유 보이스가 402로 막히면 쓸 수 있는 보이스로 자동 전환해.",
-                color = TEXT_DIM,
-                fontSize = 11.sp
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                PillButton(
-                    text = if (state.voiceLoading) "불러오는 중…" else "허용 보이스 불러오기",
-                    onClick = onLoadVoices,
-                    enabled = !state.voiceLoading
-                )
-            }
-            if (state.voiceNote.isNotBlank()) {
-                Text(state.voiceNote, color = WARN.copy(alpha = 0.9f), fontSize = 11.sp)
-            }
-            if (state.ttsNote.isNotBlank()) {
-                Text(state.ttsNote, color = TEXT_DIM, fontSize = 10.5.sp)
-            }
-            for (voice in state.voices) {
-                val picked = voice.id == state.voiceId
-                Surface(
-                    color = if (picked) USER_BUBBLE else CARD_SOFT,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, if (picked) ACCENT.copy(alpha = 0.45f) else BORDER),
-                    modifier = Modifier.fillMaxWidth().clickable { onPickVoice(voice) }
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                if (picked) "${voice.name} · 사용 중" else voice.name,
-                                color = if (picked) ACCENT else TEXT_MAIN,
-                                fontSize = 13.sp
-                            )
-                            Text(
-                                listOfNotNull(
-                                    voice.category.ifBlank { null },
-                                    voice.labels.ifBlank { null },
-                                    voice.id
-                                ).joinToString(" · "),
-                                color = TEXT_DIM,
-                                fontSize = 10.sp
-                            )
-                        }
-                    }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "닫기",
+                        tint = TEXT_MAIN,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }
 
-        SectionLabel("성격")
+        // ── AI 엔진: 탭을 누르면 그 엔진의 키·모델 칸만 보인다
+        SectionLabel("AI 엔진")
         GlassCard {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((name, text) in PERSONA_PRESETS) {
-                    val picked = state.persona == text
-                    Surface(
-                        color = if (picked) ACCENT.copy(alpha = 0.14f) else CARD_SOFT,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, if (picked) ACCENT.copy(alpha = 0.6f) else BORDER),
-                        modifier = Modifier.clickable { onPersona(text) }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                EngineTab("Gemini", aiTab == AI_GEMINI, aiEngineHasKey(state, AI_GEMINI)) {
+                    aiTab = AI_GEMINI
+                    onAiEngine(AI_GEMINI)
+                }
+                EngineTab("OpenRouter", aiTab == AI_OPENROUTER, aiEngineHasKey(state, AI_OPENROUTER)) {
+                    aiTab = AI_OPENROUTER
+                    onAiEngine(AI_OPENROUTER)
+                }
+                EngineTab("Groq", aiTab == AI_GROQ, aiEngineHasKey(state, AI_GROQ)) {
+                    aiTab = AI_GROQ
+                    onAiEngine(AI_GROQ)
+                }
+                EngineTab("NVIDIA", aiTab == AI_NVIDIA, aiEngineHasKey(state, AI_NVIDIA)) {
+                    aiTab = AI_NVIDIA
+                    onAiEngine(AI_NVIDIA)
+                }
+            }
+            Text(
+                "지금 쓰는 AI 엔진 · ${aiEngineTitle(state.aiEngine)}",
+                color = TEXT_DIM,
+                fontSize = 11.sp
+            )
+            when (aiTab) {
+                AI_GROQ -> {
+                    OutlinedTextField(
+                        value = state.groqKey,
+                        onValueChange = onGroqKey,
+                        label = { Text("Groq API 키") },
+                        placeholder = { Text("gsk_...", color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    OutlinedTextField(
+                        value = state.groqModel,
+                        onValueChange = onGroqModel,
+                        label = { Text("Groq 모델") },
+                        placeholder = { Text(GroqClient.DEFAULT_MODEL, color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    Text(
+                        "기본 모델 ${GroqClient.DEFAULT_MODEL} — Groq 무료 티어 대표 초고속 모델(30 RPM, 1,000 RPD, 8K TPM). " +
+                            "404/429가 나면 qwen/qwen3.8-27b → openai/gpt-oss-120b 순으로 자동 폴백해. " +
+                            "Groq API 키를 처음 넣으면 엔진이 Groq으로 자동 선택돼.",
+                        color = TEXT_DIM,
+                        fontSize = 11.sp
+                    )
+                }
+                AI_NVIDIA -> {
+                    OutlinedTextField(
+                        value = state.nvidiaKey,
+                        onValueChange = onNvidiaKey,
+                        label = { Text("NVIDIA NIM API 키") },
+                        placeholder = { Text("nvapi-...", color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    OutlinedTextField(
+                        value = state.nvidiaModel,
+                        onValueChange = onNvidiaModel,
+                        label = { Text("NVIDIA 모델") },
+                        placeholder = { Text(NvidiaClient.DEFAULT_MODEL, color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    Text(
+                        "기본 모델 ${NvidiaClient.DEFAULT_MODEL} — NVIDIA NIM 무료 티어(분당 40회 안팎), 도구 호출(9종)까지 그대로 돌아. " +
+                            "404/429/500/503이 나면 ${NvidiaClient.FALLBACK_MODELS.drop(1).joinToString(" → ")} 순으로 자동 폴백해. " +
+                            "키(nvapi-...)를 처음 넣으면 엔진이 NVIDIA로 자동 선택돼.",
+                        color = TEXT_DIM,
+                        fontSize = 11.sp
+                    )
+                }
+                AI_OPENROUTER -> {
+                    OutlinedTextField(
+                        value = state.openrouterKey,
+                        onValueChange = onOpenRouterKey,
+                        label = { Text("OpenRouter API 키") },
+                        placeholder = { Text("sk-or-v1-...", color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    OutlinedTextField(
+                        value = state.openrouterModel,
+                        onValueChange = onOpenRouterModel,
+                        label = { Text("OpenRouter 모델") },
+                        placeholder = { Text(OpenRouterClient.DEFAULT_MODEL, color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    Text(
+                        "기본 모델 ${OpenRouterClient.DEFAULT_MODEL} — OpenRouter 무료 모델은 분당 20회·하루 50회까지(10달러 이상 충전하면 1,000회). " +
+                            "404/429/503이 나면 ${OpenRouterClient.FALLBACK_MODELS.drop(1).joinToString(" → ")} 순으로 자동 폴백해. " +
+                            "키(sk-or-v1-...)를 처음 넣으면 엔진이 OpenRouter로 자동 선택돼.",
+                        color = TEXT_DIM,
+                        fontSize = 11.sp
+                    )
+                }
+                else -> {
+                    OutlinedTextField(
+                        value = state.geminiKey,
+                        onValueChange = onGeminiKey,
+                        label = { Text("Gemini API 키") },
+                        placeholder = { Text("AIza...", color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    Text(
+                        "Google AI Studio(aistudio.google.com)에서 무료로 발급받는 키야. " +
+                            "503·429가 나면 실패한 모델을 건너뛰고 최대 3개 모델만 빠르게 시도해(15초 타임아웃).",
+                        color = TEXT_DIM,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        // ── 목소리: 탭을 누르면 그 엔진의 설정칸만 보인다
+        SectionLabel("목소리")
+        GlassCard {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                EngineTab("기본", voiceTab == ENGINE_ANDROID, false) {
+                    voiceTab = ENGINE_ANDROID
+                    onEngine(ENGINE_ANDROID)
+                }
+                EngineTab("Fish Audio", voiceTab == ENGINE_FISH, state.fishKey.isNotBlank()) {
+                    voiceTab = ENGINE_FISH
+                    onEngine(ENGINE_FISH)
+                }
+                EngineTab("ElevenLabs", voiceTab == ENGINE_ELEVEN, state.elevenKey.isNotBlank()) {
+                    voiceTab = ENGINE_ELEVEN
+                    onEngine(ENGINE_ELEVEN)
+                }
+            }
+            Text(
+                "지금 쓰는 목소리 · ${engineTitle(state.engine)}",
+                color = TEXT_DIM,
+                fontSize = 11.sp
+            )
+            when (voiceTab) {
+                ENGINE_FISH -> {
+                    OutlinedTextField(
+                        value = state.fishKey,
+                        onValueChange = onFishKey,
+                        label = { Text("Fish Audio API 키") },
+                        placeholder = { Text("fish_...", color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    OutlinedTextField(
+                        value = state.fishVoiceId,
+                        onValueChange = onFishVoiceId,
+                        label = { Text("Fish Audio 목소리 ID (reference_id)") },
+                        placeholder = { Text("비우면 기본 목소리", color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    Text(
+                        "무료 모델 ${FishAudioClient.MODEL} — 비용 0원(개발자 무료 티어)이고 한국어를 그대로 읽어. " +
+                            "목소리 ID는 fish.audio에서 보이스를 열어 주소의 ID를 복사해 붙여넣으면 돼. " +
+                            "키를 넣으면 Fish Audio가 자동으로 우선 엔진이 돼.",
+                        color = TEXT_DIM,
+                        fontSize = 11.sp
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            name,
-                            color = if (picked) ACCENT else TEXT_DIM,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                        )
+                        PillButton(text = "Fish Audio 테스트", onClick = onTestFish, enabled = true)
+                        PillButton(text = "음성 테스트", onClick = onTestVoice, enabled = true)
                     }
+                }
+                ENGINE_ELEVEN -> {
+                    OutlinedTextField(
+                        value = state.elevenKey,
+                        onValueChange = onElevenKey,
+                        label = { Text("ElevenLabs API 키") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    OutlinedTextField(
+                        value = state.voiceId,
+                        onValueChange = onVoiceId,
+                        label = { Text("ElevenLabs Voice ID") },
+                        placeholder = { Text(ElevenLabsClient.DEFAULT_VOICE_ID, color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    Text(
+                        "ElevenLabs 기본값 ${ElevenLabsClient.DEFAULT_VOICE_ID} (Rachel). 공유 보이스가 402로 막히면 쓸 수 있는 보이스로 자동 전환해.",
+                        color = TEXT_DIM,
+                        fontSize = 11.sp
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        PillButton(
+                            text = if (state.voiceLoading) "불러오는 중…" else "허용 보이스 불러오기",
+                            onClick = onLoadVoices,
+                            enabled = !state.voiceLoading
+                        )
+                        PillButton(text = "음성 테스트", onClick = onTestVoice, enabled = true)
+                    }
+                    if (state.voiceNote.isNotBlank()) {
+                        Text(state.voiceNote, color = WARN.copy(alpha = 0.9f), fontSize = 11.sp)
+                    }
+                    for (voice in state.voices) {
+                        val picked = voice.id == state.voiceId
+                        Surface(
+                            color = if (picked) USER_BUBBLE else CARD_SOFT,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, if (picked) ACCENT.copy(alpha = 0.45f) else BORDER),
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onPickVoice(voice) }
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        if (picked) "${voice.name} · 사용 중" else voice.name,
+                                        color = TEXT_MAIN,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        listOfNotNull(
+                                            voice.category.ifBlank { null },
+                                            voice.labels.ifBlank { null },
+                                            voice.id
+                                        ).joinToString(" · "),
+                                        color = TEXT_DIM,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    Text(
+                        "기기 기본 TTS — 키 없이 안드로이드 음성 엔진으로 바로 말해.",
+                        color = TEXT_DIM,
+                        fontSize = 11.5.sp
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        PillButton(text = "음성 테스트", onClick = onTestVoice, enabled = true)
+                    }
+                }
+            }
+            if (state.ttsNote.isNotBlank()) {
+                Text(state.ttsNote, color = TEXT_DIM, fontSize = 10.5.sp)
+            }
+        }
+
+        // ── 캐릭터 · 말투: 이름 / 성격 칩 / 커스텀 프롬프트
+        SectionLabel("캐릭터 · 말투")
+        GlassCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("이름", color = TEXT_DIM, fontSize = 10.5.sp)
+                    Text(
+                        "NEXUS",
+                        color = TEXT_MAIN,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Surface(
+                    color = CARD_SOFT,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, BORDER)
+                ) {
+                    Text(
+                        "블래키",
+                        color = TEXT_DIM,
+                        fontSize = 10.5.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            Text("성격 프리셋", color = TEXT_DIM, fontSize = 10.5.sp)
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for ((name, text) in PERSONA_PRESETS) {
+                    EngineTab(name, state.persona == text, false) { onPersona(text) }
                 }
             }
             OutlinedTextField(
                 value = state.persona,
                 onValueChange = onPersona,
-                label = { Text("성격 지시 (직접 입력)") },
+                label = { Text("커스텀 프롬프트 (직접 입력)") },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 3,
                 shape = RoundedCornerShape(14.dp),
@@ -1720,15 +2135,33 @@ private fun SettingsSheet(
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(2.dp))
+        // ── 하단: 저장하고 닫기 풀와이드 버튼 (설정은 즉시 저장돼서 이 버튼은 닫기 역할)
+        Surface(
+            color = ACCENT_BTN,
+            shape = RoundedCornerShape(28.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(28.dp))
+                .clickable { onClose() }
+        ) {
+            Text(
+                "저장하고 닫기",
+                color = ON_ACCENT,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 15.dp)
+            )
+        }
         Text(
-            "NEXUS AI · v0.2.6",
+            "NEXUS AI · v0.2.7",
             color = TEXT_DIM.copy(alpha = 0.6f),
             fontSize = 10.sp,
             modifier = Modifier.fillMaxWidth(),
             textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(18.dp))
     }
 }
 
@@ -1738,11 +2171,11 @@ private fun PillButton(text: String, onClick: () -> Unit, enabled: Boolean) {
         color = if (enabled) ACCENT.copy(alpha = 0.12f) else CARD_SOFT,
         shape = RoundedCornerShape(50),
         border = BorderStroke(1.dp, if (enabled) ACCENT.copy(alpha = 0.5f) else BORDER),
-        modifier = Modifier.then(if (enabled) Modifier.clickable { onClick() } else Modifier)
+        modifier = Modifier.then(if (enabled) Modifier.clip(RoundedCornerShape(50)).clickable { onClick() } else Modifier)
     ) {
         Text(
             text,
-            color = if (enabled) ACCENT else TEXT_DIM,
+            color = if (enabled) TEXT_MAIN else TEXT_DIM,
             fontSize = 12.sp,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
         )
