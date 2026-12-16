@@ -1,4 +1,12 @@
-# NEXUS AI Android — v0.2.9
+# NEXUS AI Android — v0.2.10
+
+## v0.2.10 변경점 (Z.ai 무료 엔진 추가)
+- **Z.ai(Zhipu GLM 국제 포털) 엔진 추가**: `https://api.z.ai/api/paas/v4/chat/completions` (OpenAI 호환).
+  설정 → AI 엔진에 `Z.ai` 탭과 API 키(`id.secret`)·모델 입력칸이 생겼다. 상단 알약에는 `NEXUS · Z.ai`로 표시된다.
+- **무료 모델만 사용**: 텍스트 기본 `glm-4.7-flash` → 실패(404/429/5xx) 시 `glm-4.5-flash` 순차 폴백. 유료 모델(`glm-4.7`, `glm-5.3-flash` 등)은 넣지 않는다.
+- **비전 자동 전환**: `look_screen`으로 이미지가 대화 기록에 들어온 턴에는 무료 비전 모델 **`glm-4.6v-flash`** 로 자동 전환한다(`OpenAiEngineSpec.visionModels`).
+- **429 한 번 재시도**: Z.ai 무료 티어의 동시 요청 1개 제한(429)에 대응해 1.5초 쉬었다가 같은 모델을 한 번 더 시도한 뒤, 그래도 실패하면 다음 모델로 폴백한다.
+- versionCode 13, versionName 0.2.10
 
 ## v0.2.9 변경점 (하이브리드 조작 · 말동무)
 - **클릭 정확도**: 화면 수집을 2패스로 바꿔 조작 가능 노드 45개 + 일반 텍스트 15개(총 60개)를 모은다.

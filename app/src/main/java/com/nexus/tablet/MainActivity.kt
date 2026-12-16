@@ -139,11 +139,12 @@ private const val ENGINE_FISH = "fish"
 private const val ENGINE_ELEVEN = "eleven"
 private const val ENGINE_ANDROID = "android"
 
-// v0.2.6 AI 엔진 4종 — 설정에 저장되는 값
+// v0.2.6 AI 엔진 4종 + v0.2.10 Z.ai = 5종 — 설정에 저장되는 값
 private const val AI_GEMINI = "gemini"
 private const val AI_GROQ = "groq"
 private const val AI_NVIDIA = "nvidia"
 private const val AI_OPENROUTER = "openrouter"
+private const val AI_ZAI = "zai"
 
 private val PERSONA_PRESETS = listOf(
     "자비스" to "정중하고 간결한 집사 말투. 존댓말을 쓰고 군더더기 없이 답한다.",
@@ -175,7 +176,7 @@ class UiState {
     /** 지금 쓰는 음성 엔진: fish / eleven / android */
     var engine by mutableStateOf(ENGINE_ANDROID)
 
-    /** 지금 쓰는 AI 엔진: gemini / groq / nvidia / openrouter */
+    /** 지금 쓰는 AI 엔진: gemini / groq / nvidia / openrouter / zai */
     var aiEngine by mutableStateOf(AI_GEMINI)
     var groqKey by mutableStateOf("")
     var groqModel by mutableStateOf(GroqClient.DEFAULT_MODEL)
@@ -183,6 +184,8 @@ class UiState {
     var nvidiaModel by mutableStateOf(NvidiaClient.DEFAULT_MODEL)
     var openrouterKey by mutableStateOf("")
     var openrouterModel by mutableStateOf(OpenRouterClient.DEFAULT_MODEL)
+    var zaiKey by mutableStateOf("")
+    var zaiModel by mutableStateOf(ZaiClient.DEFAULT_MODEL)
     var persona by mutableStateOf(DEFAULT_PERSONA)
     var status by mutableStateOf(IDLE_TEXT)
     var ttsNote by mutableStateOf("")
@@ -206,6 +209,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val groqHistory = mutableListOf<JSONObject>()
     private val nvidiaHistory = mutableListOf<JSONObject>()
     private val openRouterHistory = mutableListOf<JSONObject>()
+    private val zaiHistory = mutableListOf<JSONObject>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var prefs: SharedPreferences
 
@@ -253,11 +257,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         state.openrouterKey = prefs.getString("openrouter_key", "").orEmpty()
         state.openrouterModel = prefs.getString("openrouter_model", OpenRouterClient.DEFAULT_MODEL).orEmpty()
             .ifBlank { OpenRouterClient.DEFAULT_MODEL }
+        state.zaiKey = prefs.getString("zai_key", "").orEmpty()
+        state.zaiModel = prefs.getString("zai_model", ZaiClient.DEFAULT_MODEL).orEmpty()
+            .ifBlank { ZaiClient.DEFAULT_MODEL }
         state.aiEngine = prefs.getString("ai_engine", "").orEmpty().ifBlank {
             when {
                 state.groqKey.isNotBlank() -> AI_GROQ
                 state.nvidiaKey.isNotBlank() -> AI_NVIDIA
                 state.openrouterKey.isNotBlank() -> AI_OPENROUTER
+                state.zaiKey.isNotBlank() -> AI_ZAI
                 else -> AI_GEMINI
             }
         }
@@ -287,6 +295,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         onOpenRouterModel = { v ->
                             state.openrouterModel = v
                             prefs.edit().putString("openrouter_model", v).apply()
+                        },
+                        onZaiKey = { v -> setZaiKey(v) },
+                        onZaiModel = { v ->
+                            state.zaiModel = v
+                            prefs.edit().putString("zai_model", v).apply()
                         },
                         onElevenKey = { v -> state.elevenKey = v; prefs.edit().putString("eleven_key", v).apply() },
                         onVoiceId = { v -> state.voiceId = v; prefs.edit().putString("voice_id", v).apply() },
@@ -404,6 +417,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         groqHistory.clear()
         nvidiaHistory.clear()
         openRouterHistory.clear()
+        zaiHistory.clear()
         state.status = IDLE_TEXT
     }
 
@@ -496,13 +510,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         AI_GROQ -> askOpenAi(GroqClient.SPEC, state.groqKey, state.groqModel, groqHistory, prompt)
         AI_NVIDIA -> askOpenAi(NvidiaClient.SPEC, state.nvidiaKey, state.nvidiaModel, nvidiaHistory, prompt)
         AI_OPENROUTER -> askOpenAi(OpenRouterClient.SPEC, state.openrouterKey, state.openrouterModel, openRouterHistory, prompt)
+        AI_ZAI -> askOpenAi(ZaiClient.SPEC, state.zaiKey, state.zaiModel, zaiHistory, prompt)
         else -> askGemini(prompt)
     }
 
     private suspend fun askGemini(prompt: String): String {
         val key = state.geminiKey.trim()
         if (key.isBlank()) {
-            return "설정에서 Gemini API 키를 먼저 넣어 줘. (또는 AI 엔진을 Groq·NVIDIA·OpenRouter로 바꿔도 돼.)"
+            return "설정에서 Gemini API 키를 먼저 넣어 줘. (또는 AI 엔진을 Groq·NVIDIA·OpenRouter·Z.ai로 바꿔도 돼.)"
         }
         val service = NexusAccessibilityService.instance
         service?.setAgentBusy(true)
@@ -533,8 +548,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     /**
-     * v0.2.6: Groq·NVIDIA NIM·OpenRouter는 같은 OpenAI 호환 루프를 쓴다.
-     * 엔진별로 키·모델·히스토리만 골라 넘기면 도구 9종(read_screen, tap, swipe, scroll, type, key, open_app, open_url, play_youtube)이 그대로 동작한다.
+     * v0.2.6: Groq·NVIDIA NIM·OpenRouter는 같은 OpenAI 호환 루프를 쓴다. v0.2.10부터 Z.ai도 같은 루프다.
+     * 엔진별로 키·모델·히스토리만 골라 넘기면 도구 10종(read_screen, tap, swipe, scroll, type, key, open_app, open_url, play_youtube, tap_text)이 그대로 동작한다.
+     * look_screen 이미지는 spec.visionModels가 있는 엔진(Z.ai)에서만 glm-4.6v-flash로 자동 전환된다.
      */
     private suspend fun askOpenAi(
         spec: OpenAiEngineSpec,
@@ -749,6 +765,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         state.openrouterKey = value
         prefs.edit().putString("openrouter_key", value).apply()
         if (wasBlank && value.isNotBlank()) selectAiEngine(AI_OPENROUTER)
+    }
+
+    /** v0.2.10: Z.ai API 키를 처음 넣으면 AI 엔진도 Z.ai로 자동 선택한다. */
+    private fun setZaiKey(value: String) {
+        val wasBlank = state.zaiKey.isBlank()
+        state.zaiKey = value
+        prefs.edit().putString("zai_key", value).apply()
+        if (wasBlank && value.isNotBlank()) selectAiEngine(AI_ZAI)
     }
 
     private fun pickEngine(engine: String) {
@@ -1092,6 +1116,7 @@ private fun aiEngineShort(engine: String): String = when (engine) {
     AI_GROQ -> "Groq"
     AI_NVIDIA -> "NVIDIA"
     AI_OPENROUTER -> "OpenRouter"
+    AI_ZAI -> "Z.ai"
     else -> "Gemini"
 }
 
@@ -1100,6 +1125,7 @@ private fun aiEngineHasKey(state: UiState, engine: String): Boolean = when (engi
     AI_GROQ -> state.groqKey.isNotBlank()
     AI_NVIDIA -> state.nvidiaKey.isNotBlank()
     AI_OPENROUTER -> state.openrouterKey.isNotBlank()
+    AI_ZAI -> state.zaiKey.isNotBlank()
     else -> state.geminiKey.isNotBlank()
 }
 
@@ -1722,6 +1748,7 @@ private fun aiEngineTitle(engine: String): String = when (engine) {
     AI_GROQ -> "Groq (초고속)"
     AI_NVIDIA -> "NVIDIA NIM (무료)"
     AI_OPENROUTER -> "OpenRouter (무료)"
+    AI_ZAI -> "Z.ai (무료)"
     else -> "Gemini"
 }
 
@@ -1807,6 +1834,8 @@ private fun SettingsSheet(
     onNvidiaModel: (String) -> Unit,
     onOpenRouterKey: (String) -> Unit,
     onOpenRouterModel: (String) -> Unit,
+    onZaiKey: (String) -> Unit,
+    onZaiModel: (String) -> Unit,
     onElevenKey: (String) -> Unit,
     onVoiceId: (String) -> Unit,
     onFishKey: (String) -> Unit,
@@ -1876,6 +1905,10 @@ private fun SettingsSheet(
                 EngineTab("NVIDIA", aiTab == AI_NVIDIA, aiEngineHasKey(state, AI_NVIDIA)) {
                     aiTab = AI_NVIDIA
                     onAiEngine(AI_NVIDIA)
+                }
+                EngineTab("Z.ai", aiTab == AI_ZAI, aiEngineHasKey(state, AI_ZAI)) {
+                    aiTab = AI_ZAI
+                    onAiEngine(AI_ZAI)
                 }
             }
             Text(
@@ -1967,6 +2000,37 @@ private fun SettingsSheet(
                         "기본 모델 ${OpenRouterClient.DEFAULT_MODEL} — OpenRouter 무료 모델은 분당 20회·하루 50회까지(10달러 이상 충전하면 1,000회). " +
                             "404/429/503이 나면 ${OpenRouterClient.FALLBACK_MODELS.drop(1).joinToString(" → ")} 순으로 자동 폴백해. " +
                             "키(sk-or-v1-...)를 처음 넣으면 엔진이 OpenRouter로 자동 선택돼.",
+                        color = TEXT_DIM,
+                        fontSize = 11.sp
+                    )
+                }
+                AI_ZAI -> {
+                    OutlinedTextField(
+                        value = state.zaiKey,
+                        onValueChange = onZaiKey,
+                        label = { Text("Z.ai API 키") },
+                        placeholder = { Text("id.secret", color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    OutlinedTextField(
+                        value = state.zaiModel,
+                        onValueChange = onZaiModel,
+                        label = { Text("Z.ai 모델") },
+                        placeholder = { Text(ZaiClient.DEFAULT_MODEL, color = TEXT_DIM, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors()
+                    )
+                    Text(
+                        "z.ai 무료: glm-4.7-flash / 4.6v-flash — " +
+                            "기본 glm-4.7-flash → 404/429/5xx면 glm-4.5-flash로 자동 폴백하고, " +
+                            "look_screen 이미지가 들어오면 무료 비전 모델 glm-4.6v-flash로 바꿔. " +
+                            "무료 티어는 동시 요청 1개 제한이라 429가 나면 1.5초 쉬었다가 한 번 재시도해. " +
+                            "키(id.secret)를 처음 넣으면 엔진이 Z.ai로 자동 선택돼.",
                         color = TEXT_DIM,
                         fontSize = 11.sp
                     )
@@ -2230,7 +2294,7 @@ private fun SettingsSheet(
             )
         }
         Text(
-            "NEXUS AI · v0.2.9",
+            "NEXUS AI · v0.2.10",
             color = TEXT_DIM.copy(alpha = 0.6f),
             fontSize = 10.sp,
             modifier = Modifier.fillMaxWidth(),

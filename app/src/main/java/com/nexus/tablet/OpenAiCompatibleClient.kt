@@ -2,6 +2,7 @@ package com.nexus.tablet
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -13,8 +14,9 @@ import java.net.URL
 
 /**
  * v0.2.6: OpenAI 호환 chat/completions 공통 엔진.
+ * v0.2.10: Z.ai 추가 + look_screen 이미지가 들어온 턴에만 쓰는 visionModels + 429 한 번 재시도.
  *
- * Groq · NVIDIA NIM · OpenRouter는 요청·응답 프로토콜이 완전히 같고 엔드포인트·헤더·모델 이름만 다르다.
+ * Groq · NVIDIA NIM · OpenRouter · Z.ai는 요청·응답 프로토콜이 완전히 같고 엔드포인트·헤더·모델 이름만 다르다.
  * 그래서 한 번만 구현하고 엔진별 차이는 [OpenAiEngineSpec]으로 넘긴다.
  *
  * - 도구 9종(read_screen, tap, swipe, scroll, type, key, open_app, open_url, play_youtube)을
@@ -23,7 +25,7 @@ import java.net.URL
  * - 401(키 오류)·429(한도 초과)는 사유를 분명히 남긴다.
  */
 class OpenAiEngineSpec(
-    /** "groq" / "nvidia" / "openrouter" */
+    /** "groq" / "nvidia" / "openrouter" / "zai" */
     val id: String,
     /** 화면·오류 문구에 쓰는 이름 */
     val label: String,
@@ -36,7 +38,13 @@ class OpenAiEngineSpec(
     val keyPlaceholder: String,
     /** 한도 초과(429) 때 보여 줄 설명 */
     val rateNote: String,
-    val extraHeaders: Map<String, String> = emptyMap()
+    val extraHeaders: Map<String, String> = emptyMap(),
+    /** v0.2.10: 대화 기록에 look_screen 이미지가 들어온 턴에만 쓰는 모델 목록(예: Z.ai `glm-4.6v-flash`). 비어 있으면 텍스트 모델을 그대로 쓴다. */
+    val visionModels: List<String> = emptyList(),
+    /** v0.2.10: 429(한도·동시성 제한)가 나면 다음 모델로 넘기기 전에 한 번 짧게 쉬었다가 같은 모델을 재시도한다. */
+    val retryOnceOn429: Boolean = false,
+    /** 429 재시도 전 대기(ms). retry-after 헤더/본문 값이 있으면 그 값을 우선한다. */
+    val retry429DelayMs: Long = 1500
 )
 
 object OpenAiCompatibleClient {
@@ -48,6 +56,9 @@ object OpenAiCompatibleClient {
     // v0.2.8 컨텍스트 다이어트: 매 턴 보내는 대화 기록을 최근 10개 항목으로 줄여 첫 응답을 빠르게.
     private const val MAX_HISTORY = 10
     private const val MAX_TOKENS = 1024
+    // v0.2.10: 429 재시도는 짧게만 — 오래 기다리느니 다음 모델로 폴백하는 편이 빠르다.
+    private const val MIN_429_RETRY_MS = 500L
+    private const val MAX_429_RETRY_MS = 5000L
 
     class AgentResult(
         val text: String,
@@ -211,20 +222,25 @@ object OpenAiCompatibleClient {
             messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
             for (h in history) messages.put(h)
 
+            // v0.2.10: look_screen 이미지가 기록에 들어 있으면 그 엔진의 비전 모델(예: Z.ai glm-4.6v-flash)로 보낸다.
+            val useVision = spec.visionModels.isNotEmpty() && hasImageInput(history)
+            val preferredModel = if (useVision) spec.visionModels.first() else lastModel
+
             val body = JSONObject()
-                .put("model", lastModel)
+                .put("model", preferredModel)
                 .put("messages", messages)
                 .put("tools", TOOLS)
                 .put("tool_choice", "auto")
                 .put("temperature", 0.2)
                 .put(spec.maxTokensField, MAX_TOKENS)
 
-            val attempt = callWithFallback(spec, key, lastModel, body, onStatus)
+            val attempt = callWithFallback(spec, key, preferredModel, body, onStatus, useVision)
             if (!attempt.ok) {
                 trimHistory(history)
                 return AgentResult(attempt.reason, notes, false, attempt.model)
             }
-            lastModel = attempt.model
+            // 비전 모델은 이미지가 기록에 남아 있는 동안에만 쓰고, 텍스트 모델 선택은 그대로 유지한다.
+            if (!useVision) lastModel = attempt.model
             val message = attempt.content
             if (message == null) {
                 trimHistory(history)
@@ -366,6 +382,19 @@ object OpenAiCompatibleClient {
     private fun isPlainUser(message: JSONObject): Boolean =
         message.optString("role") == "user" && message.has("content")
 
+    /** v0.2.10: 보낼 기록에 look_screen이 붙인 image_url(content JSONArray)이 들어 있는지. */
+    private fun hasImageInput(history: List<JSONObject>): Boolean {
+        for (message in history) {
+            val content = message.opt("content") ?: continue
+            if (content !is JSONArray) continue
+            for (i in 0 until content.length()) {
+                val part = content.optJSONObject(i) ?: continue
+                if (part.optString("type") == "image_url") return true
+            }
+        }
+        return false
+    }
+
     // ------------------------------------------------------------------ HTTP
 
     private suspend fun callWithFallback(
@@ -373,12 +402,18 @@ object OpenAiCompatibleClient {
         apiKey: String,
         preferred: String,
         bodyTemplate: JSONObject,
-        onStatus: (String) -> Unit
+        onStatus: (String) -> Unit,
+        useVision: Boolean = false
     ): Attempt = withContext(Dispatchers.IO) {
         val ordered = ArrayList<String>()
-        val pref = preferred.trim().ifBlank { spec.defaultModel }
-        ordered.add(pref)
-        for (m in spec.fallbackModels) if (!ordered.contains(m)) ordered.add(m)
+        if (useVision) {
+            // v0.2.10: 이미지가 들어온 턴에는 그 엔진의 비전 모델만 쓴다 (예: Z.ai glm-4.6v-flash).
+            ordered.addAll(spec.visionModels)
+        } else {
+            val pref = preferred.trim().ifBlank { spec.defaultModel }
+            ordered.add(pref)
+            for (m in spec.fallbackModels) if (!ordered.contains(m)) ordered.add(m)
+        }
 
         var lastCode = 0
         var lastReason = ""
@@ -393,7 +428,19 @@ object OpenAiCompatibleClient {
             // v0.2.7: 왜 재시도하는지 직전 실패 코드를 같이 보여 준다 (503, 429 등).
             if (index > 0) onStatus("다른 모델로 재시도 중 (${if (lastCode > 0) lastCode else "연결 오류"})…")
             val body = JSONObject(bodyTemplate.toString()).put("model", model)
-            val attempt = callModel(spec, apiKey, model, body)
+            var attempt = callModel(spec, apiKey, model, body)
+            // v0.2.10: 429(한도·동시성 제한)는 한 번만 짧게 쉬었다가 같은 모델을 재시도한다.
+            if (!attempt.ok && attempt.code == 429 && spec.retryOnceOn429) {
+                val waitMs = if (attempt.retryAfter > 0L) {
+                    (attempt.retryAfter * 1000L).coerceIn(MIN_429_RETRY_MS, MAX_429_RETRY_MS)
+                } else {
+                    spec.retry429DelayMs
+                }
+                onStatus("한도 대기 중 (429) · 잠시 뒤 같은 모델로 한 번 더 시도…")
+                delay(waitMs)
+                if (!isActive) throw CancellationException("cancelled")
+                attempt = callModel(spec, apiKey, model, body)
+            }
             lastModel = model
             if (attempt.ok) return@withContext attempt
             lastCode = attempt.code
