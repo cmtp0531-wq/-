@@ -473,9 +473,8 @@ object OpenAiCompatibleClient {
             val body = JSONObject(bodyTemplate.toString()).put("model", model)
             var attempt = callModel(spec, apiKey, model, body)
             // v0.2.11: 엔진이 thinking 필드를 모르는 모델(예: glm-4.5-flash)이면 400이 난다 → 그 필드만 빼고 한 번 더.
-            if (!attempt.ok && attempt.code == 400 && body.has("thinking") &&
-                attempt.reason.contains("thinking", ignoreCase = true)
-            ) {
+            // 400은 폴백 없이 끝나는 오류라, 문구를 안 가리고 thinking을 뺐을 때만 한 번 더 시도한다.
+            if (!attempt.ok && attempt.code == 400 && body.has("thinking")) {
                 onStatus("생각 모드 설정을 빼고 다시 시도 중…")
                 body.remove("thinking")
                 attempt = callModel(spec, apiKey, model, body)
