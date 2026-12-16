@@ -11,7 +11,7 @@ import org.json.JSONObject
  *   유료 모델(glm-4.7, glm-5.3-flash, glm-4.7-flashx 등)은 넣지 않는다 — 1113 잔액 부족으로 실패하거나 과금될 수 있다.
  * - look_screen으로 이미지(imageBase64)가 대화 기록에 들어온 턴에는 무료 비전 모델 glm-4.6v-flash로 자동 전환한다.
  * v0.2.11: 생각(thinking) 모드 끄기 — glm-4.7-flash는 기본이 강제 추론이라 max_tokens(1024)를 추론에 다 써
- *   정답이 비거나 25초 타읍아웃이 나 "다른 모델로 재시도 중…" 폴백만 반복됐다.
+ *   정답이 비거나 25초 타임아웃이 나 "다른 모델로 재시도 중…" 폴백만 반복됐다.
  *   -> OpenAiEngineSpec.disableThinking = true로 `"thinking":{"type":"disabled"}`를 보낸다.
  * - Z.ai 무료 티어는 동시 요청 1개 제한이라 429가 나면 1.5초 쉬었다가 같은 모델을 한 번 재시도한 뒤
  *   그래도 실패하면 다음 모델로 폴백한다.
