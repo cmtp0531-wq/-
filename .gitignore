@@ -11,16 +11,13 @@ captures/
 *.iml
 *.hprof
 
-# APK / AAB
+# APK / AAB / 서명 키
 *.apk
 *.aab
 *.ap_
+*.jks
+*.keystore
 output-metadata.json
-
-# 손 제스처·얼굴 인식 모델 (빌드할 때 자동으로 내려받는다)
-app/src/main/assets/gesture_recognizer.task
-app/src/main/assets/blaze_face_short_range.tflite
-app/src/main/assets/*.part
 
 # OS
 .DS_Store
