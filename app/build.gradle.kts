@@ -16,8 +16,9 @@ android {
         applicationId = "com.nexus.agent"
         minSdk = 30          // AccessibilityService.takeScreenshot() 이 API 30 부터
         targetSdk = 35
-        versionCode = (System.getenv("NEXUS_VERSION_CODE")?.toIntOrNull() ?: 3)
-        versionName = "1.0." + (System.getenv("NEXUS_VERSION_CODE") ?: "2")
+        versionCode = (System.getenv("NEXUS_VERSION_CODE")?.toIntOrNull() ?: 4)
+        // 1.0.3: 토글(썸 크기·색)과 API 키 입력칸 히트 영역 수리
+        versionName = System.getenv("NEXUS_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.3"
     }
 
     signingConfigs {

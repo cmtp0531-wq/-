@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -197,8 +198,11 @@ fun NexusSwitch(checked: Boolean, enabled: Boolean = true, onCheckedChange: (Boo
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
         label = "switch",
     )
-    val track = lerpColor(NexusColors.PanelHigh, NexusColors.CyanDeep, t).copy(alpha = if (enabled) 1f else 0.45f)
-    val thumb = lerpColor(Color(0xFF8A8A96), Color(0xFF00161B), t)
+    // 다크 배경에서도 또렷하게: 꺼짐은 회색 트랙 + 밝은 회색 썸, 켜짐은 초록 트랙 + 흰 썸.
+    val track = lerpColor(Color(0xFF3A3A3C), Color(0xFF34C759), t)
+        .copy(alpha = if (enabled) 1f else 0.45f)
+    val thumb = lerpColor(Color(0xFFAEAEB2), Color(0xFFFFFFFF), t)
+        .copy(alpha = if (enabled) 1f else 0.7f)
     Box(
         Modifier
             .size(width = 46.dp, height = 28.dp)
@@ -208,9 +212,12 @@ fun NexusSwitch(checked: Boolean, enabled: Boolean = true, onCheckedChange: (Boo
             .padding(3.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        Canvas(Modifier.size(width = 40.dp, height = 22.dp)) {
-            val travel = 18f * t
-            drawCircle(thumb, radius = 11f, center = Offset(11f + travel, 11f))
+        // 예전에는 11f·18f 같은 날 픽셀 상수로 그려서 고해상도 기기에서 썸이 점처럼 작아졌다.
+        // Canvas 는 dp 를 이미 px 로 바꿔 주므로, 여기서는 size 로 반지름·이동거리를 계산한다.
+        Canvas(Modifier.fillMaxSize()) {
+            val r = size.height / 2f
+            val travel = (size.width - size.height) * t
+            drawCircle(thumb, radius = r, center = Offset(r + travel, r))
         }
     }
 }

@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.agent.ai.ChainItem
@@ -306,7 +307,7 @@ private fun ProviderCard(activity: MainActivity, p: Provider, onPick: () -> Unit
         }
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            KeyField(keyInput, { keyInput = it }, if (hasKey) "새 키로 바꾸려면 입력" else "API 키 붙여넣기", Modifier.weight(1f))
+            KeyField(keyInput, { keyInput = it }, if (hasKey) "새 키로 바꾸려면 입력" else "API 키 붙여넣기", Modifier.weight(1f), keyboardType = KeyboardType.Ascii)
             Spacer(Modifier.width(6.dp))
             PillButton("저장", enabled = keyInput.isNotBlank(), accent = NexusColors.Cyan) {
                 app.catalog.setKey(p.id, keyInput); keyInput = ""; app.router.resetCooldowns(); activity.toast("${p.name} 키 저장")
@@ -327,7 +328,7 @@ private fun ProviderCard(activity: MainActivity, p: Provider, onPick: () -> Unit
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            KeyField(manual, { manual = it }, "모델 ID 직접 입력 (예: ${p.defaultModels.firstOrNull()?.id ?: "model-name"})", Modifier.weight(1f))
+            KeyField(manual, { manual = it }, "모델 ID 직접 입력 (예: ${p.defaultModels.firstOrNull()?.id ?: "model-name"})", Modifier.weight(1f), keyboardType = KeyboardType.Ascii)
             Spacer(Modifier.width(6.dp))
             PillButton("추가", enabled = manual.isNotBlank(), accent = NexusColors.Cyan) { onAddManual(manual); manual = "" }
         }
@@ -342,25 +343,39 @@ private fun ProviderCard(activity: MainActivity, p: Provider, onPick: () -> Unit
 }
 
 @Composable
-private fun KeyField(value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier) {
-    Box(
-        modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(NexusColors.Panel)
-            .border(1.dp, NexusColors.Line, RoundedCornerShape(14.dp))
-            .padding(horizontal = 12.dp, vertical = 11.dp)
-    ) {
-        if (value.isEmpty()) Text(hint, color = NexusColors.Faint, fontSize = 12.sp, maxLines = 1)
-        BasicTextField(
-            value = value,
-            onValueChange = onChange,
-            singleLine = true,
-            textStyle = TextStyle(color = NexusColors.Text, fontSize = 12.sp),
-            cursorBrush = SolidColor(NexusColors.Cyan),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-        )
-    }
+private fun KeyField(
+    value: String,
+    onChange: (String) -> Unit,
+    hint: String,
+    modifier: Modifier = Modifier,
+    keyboardType: KeyboardType = KeyboardType.Text,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    BasicTextField(
+        value = value,
+        onValueChange = onChange,
+        // 값이 비어 있을 때도 히트 영역이 박스 전체가 되도록 폭을 꽉 채운다.
+        modifier = modifier.fillMaxWidth(),
+        singleLine = true,
+        textStyle = TextStyle(color = NexusColors.Text, fontSize = 12.sp),
+        cursorBrush = SolidColor(NexusColors.Cyan),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        decorationBox = { inner ->
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(NexusColors.Panel)
+                    .border(1.dp, NexusColors.Line, shape)
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
+            ) {
+                if (value.isEmpty()) {
+                    Text(hint, color = NexusColors.Faint, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                inner()
+            }
+        },
+    )
 }
 
 @Composable
@@ -382,7 +397,7 @@ private fun CustomProviderCard(activity: MainActivity) {
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            KeyField(url, { url = it.trim() }, "기본 주소 (…/v1 까지)", Modifier.weight(1f))
+            KeyField(url, { url = it.trim() }, "기본 주소 (…/v1 까지)", Modifier.weight(1f), keyboardType = KeyboardType.Uri)
         }
         Spacer(Modifier.height(10.dp))
         PillButton("제공업체 추가", enabled = name.isNotBlank() && url.startsWith("http"), accent = NexusColors.Cyan) {

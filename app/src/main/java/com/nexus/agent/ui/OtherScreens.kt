@@ -51,7 +51,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexus.agent.BuildConfig
@@ -324,11 +324,12 @@ fun MemoryScreen(activity: MainActivity) {
                 BasicTextField(
                     value = input,
                     onValueChange = { input = it },
+                    modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     textStyle = TextStyle(color = NexusColors.Text, fontSize = 14.sp),
                     cursorBrush = SolidColor(NexusColors.Cyan),
                     decorationBox = { inner ->
-                        Box {
+                        Box(Modifier.fillMaxWidth()) {
                             if (input.isEmpty()) Text("예: 보고서는 마크다운으로 저장해 줘", color = NexusColors.Faint, fontSize = 14.sp)
                             inner()
                         }
@@ -531,24 +532,29 @@ fun SettingsScreen(activity: MainActivity, go: (Screen) -> Unit) {
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(NexusColors.Panel)
-                            .border(1.dp, NexusColors.Line, RoundedCornerShape(14.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        if (elevenKey.isEmpty()) Text("ElevenLabs API 키", color = NexusColors.Faint, fontSize = 13.sp)
-                        BasicTextField(
-                            value = elevenKey,
-                            onValueChange = { elevenKey = it.trim() },
-                            singleLine = true,
-                            textStyle = TextStyle(color = NexusColors.Text, fontSize = 13.sp),
-                            cursorBrush = SolidColor(NexusColors.Cyan),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        )
-                    }
+                    BasicTextField(
+                        value = elevenKey,
+                        onValueChange = { elevenKey = it.trim() },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        singleLine = true,
+                        textStyle = TextStyle(color = NexusColors.Text, fontSize = 13.sp),
+                        cursorBrush = SolidColor(NexusColors.Cyan),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                        decorationBox = { inner ->
+                            val shape = RoundedCornerShape(14.dp)
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(shape)
+                                    .background(NexusColors.Panel)
+                                    .border(1.dp, NexusColors.Line, shape)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                if (elevenKey.isEmpty()) Text("ElevenLabs API 키", color = NexusColors.Faint, fontSize = 13.sp)
+                                inner()
+                            }
+                        },
+                    )
                     Spacer(Modifier.width(6.dp))
                     PillButton("저장", enabled = elevenKey.isNotBlank(), accent = NexusColors.Cyan) {
                         app.secure.put("key_elevenlabs", elevenKey); elevenKey = ""
@@ -667,21 +673,29 @@ fun SolidButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
 
 @Composable
 private fun TextFieldPlain(value: String, onChange: (String) -> Unit, hint: String) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(NexusColors.Panel)
-            .border(1.dp, NexusColors.Line, RoundedCornerShape(14.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-    ) {
-        if (value.isEmpty()) Text(hint, color = NexusColors.Faint, fontSize = 13.sp)
-        BasicTextField(
-            value = value,
-            onValueChange = onChange,
-            singleLine = true,
-            textStyle = TextStyle(color = NexusColors.Text, fontSize = 13.sp),
-            cursorBrush = SolidColor(NexusColors.Cyan),
-        )
-    }
+    val shape = RoundedCornerShape(14.dp)
+    BasicTextField(
+        value = value,
+        onValueChange = onChange,
+        // 값이 비어 있을 때도 박스 어디를 눌러도 포커스·붙여넣기가 되도록 폭을 꽉 채운다.
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        textStyle = TextStyle(color = NexusColors.Text, fontSize = 13.sp),
+        cursorBrush = SolidColor(NexusColors.Cyan),
+        decorationBox = { inner ->
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(NexusColors.Panel)
+                    .border(1.dp, NexusColors.Line, shape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                if (value.isEmpty()) {
+                    Text(hint, color = NexusColors.Faint, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                inner()
+            }
+        },
+    )
 }

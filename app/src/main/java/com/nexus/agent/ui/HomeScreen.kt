@@ -465,7 +465,7 @@ private fun InputBar(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
-                modifier = Modifier.weight(1f).padding(vertical = 11.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 textStyle = TextStyle(color = NexusColors.Text, fontSize = 15.sp, lineHeight = 21.sp),
                 cursorBrush = SolidColor(NexusColors.Text),
                 maxLines = 5,
@@ -473,7 +473,8 @@ private fun InputBar(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { onSend() }),
                 decorationBox = { inner ->
-                    Box {
+                    // 위아래 여백까지 포함해 입력창 어디를 눌러도 포커스가 잡힌다.
+                    Box(Modifier.fillMaxWidth().padding(vertical = 11.dp)) {
                         if (value.isEmpty()) {
                             Text(placeholder, color = NexusColors.Faint, fontSize = 15.sp, maxLines = 1)
                         }
