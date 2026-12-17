@@ -119,7 +119,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             // ── 빈 화면: 가운데 블래키 ──
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showStage,
                 enter = fadeIn(tween(380)) + scaleIn(initialScale = 0.92f, animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)),
                 exit = fadeOut(tween(220)) + scaleOut(targetScale = 0.88f, animationSpec = tween(220)),
@@ -133,7 +133,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
             }
 
             // ── 대화 ──
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = !showStage,
                 enter = fadeIn(tween(320)),
                 exit = fadeOut(tween(180)),

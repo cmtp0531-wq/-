@@ -15,6 +15,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -194,6 +197,14 @@ private fun NexusTopBar(
     onDevice: () -> Unit,
 ) {
     val connected by NexusAccessibilityService.connected.collectAsState()
+    val chat by activity.app.agent.chat.collectAsState()
+    val agentState by activity.app.agent.state.collectAsState()
+    val chatting = chat.any { it.role == Role.USER }
+    val mood = when {
+        activity.listening.value -> BlackyMood.LISTENING
+        agentState.running -> BlackyMood.THINKING
+        else -> BlackyMood.IDLE
+    }
     Row(
         Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -204,6 +215,16 @@ private fun NexusTopBar(
         Spacer(Modifier.width(4.dp))
         if (screen == Screen.HOME) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                AnimatedVisibility(
+                    visible = chatting,
+                    enter = fadeIn(tween(260)) + scaleIn(initialScale = 0.7f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 380f)),
+                    exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.7f, animationSpec = tween(160)),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        BlackyAvatar(size = 24.dp, mood = mood)
+                        Spacer(Modifier.width(7.dp))
+                    }
+                }
                 Text(
                     "NEXUS",
                     fontSize = 17.sp,
