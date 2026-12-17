@@ -56,6 +56,26 @@ fun Blacky(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
 ) {
+    if (compact) {
+        // 말풍선 아바타는 정지 그림으로 그린다 (목록에 여러 개 떠도 프레임을 잡아먹지 않게)
+        Canvas(modifier.size(size)) {
+            val s = this.size.minDimension / 1000f
+            if (s <= 0f) return@Canvas
+            withTransform({ scale(s, s, Offset.Zero) }) {
+                drawBlacky(
+                    mood = mood,
+                    breathe = 0.5f,
+                    blink = 1f,
+                    phase = 0f,
+                    spin = 35f,
+                    glow = 1f,
+                    compact = true,
+                )
+            }
+        }
+        return
+    }
+
     val inf = rememberInfiniteTransition(label = "blacky")
     val breathe by inf.animateFloat(
         initialValue = 0f,
@@ -108,7 +128,7 @@ fun Blacky(
                 phase = phase,
                 spin = spin,
                 glow = moodGlow,
-                compact = compact,
+                compact = false,
             )
         }
     }

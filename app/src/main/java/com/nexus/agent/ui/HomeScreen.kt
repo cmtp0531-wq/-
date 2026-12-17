@@ -194,6 +194,7 @@ fun HomeScreen(activity: MainActivity, go: (Screen) -> Unit) {
             listening = listening,
             partial = partial,
             running = state.running,
+            hasQuestion = state.pendingQuestion != null,
             compact = !showStage,
             onMic = { if (listening) activity.stopListening() else activity.startListening() },
             onStop = { app.agent.stop() },
@@ -480,6 +481,7 @@ private fun InputBar(
     listening: Boolean,
     partial: String,
     running: Boolean,
+    hasQuestion: Boolean,
     compact: Boolean,
     onMic: () -> Unit,
     onStop: () -> Unit,
@@ -548,7 +550,7 @@ private fun InputBar(
             )
             Spacer(Modifier.width(6.dp))
             when {
-                running -> RoundAction(NIcon.STOP, NexusColors.Red, filled = true) { onStop() }
+                running && !hasQuestion -> RoundAction(NIcon.STOP, NexusColors.Red, filled = true) { onStop() }
                 value.isNotBlank() -> RoundAction(NIcon.SEND, NexusColors.Cyan, filled = true) { onSend() }
                 else -> RoundAction(NIcon.MIC, if (listening) NexusColors.Cyan else NexusColors.Dim, active = listening) { onMic() }
             }
