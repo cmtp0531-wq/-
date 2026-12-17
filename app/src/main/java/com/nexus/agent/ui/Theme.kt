@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,8 +31,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -41,34 +38,36 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * NEXUS 1.0.1 디자인 시스템.
- * ChatGPT 같은 깊은 다크 배경 + 유리질 패널 + 시안/은빛 포인트.
+ * NEXUS 디자인 시스템 (v1.0.2).
+ * ChatGPT 앱처럼 정갈한 다크: #0D0D0D 바탕, #2F2F2F 말풍선·입력창, 무채색 중심.
+ * 색은 상태 표시(성공·주의·오류)에만 아주 조금 쓴다.
  */
 object NexusColors {
-    val Bg = Color(0xFF0A0A0C)
-    val BgDeep = Color(0xFF070708)
-    val Panel = Color(0xFF18181D)
-    val PanelSoft = Color(0xFF131317)
-    val PanelHigh = Color(0xFF202027)
-    val Line = Color(0x14FFFFFF)      // 흰색 8%
-    val LineStrong = Color(0x26FFFFFF) // 흰색 15%
-    val Text = Color(0xFFF3F4F8)
-    val Dim = Color(0xFF9B9BA7)
-    val Faint = Color(0xFF6A6A76)
-    val Cyan = Color(0xFF5BE7F5)
-    val CyanDeep = Color(0xFF22D3EE)
-    val Violet = Color(0xFFA78BFA)
+    val Bg = Color(0xFF0D0D0D)
+    val BgDeep = Color(0xFF0A0A0A)
+    val Panel = Color(0xFF171717)
+    val PanelSoft = Color(0xFF141414)
+    val PanelHigh = Color(0xFF2F2F2F)
+    val Line = Color(0x14FFFFFF)
+    val LineStrong = Color(0x24FFFFFF)
+    val Text = Color(0xFFECECEC)
+    val Dim = Color(0xFFB4B4B4)
+    val Faint = Color(0xFF8A8A8A)
+    /** 강조(선택된 알약·진행 바). ChatGPT 처럼 무채색 흰색 계열 */
+    val Cyan = Color(0xFFEDEDED)
+    val CyanDeep = Color(0xFF66D19E)
+    val Violet = Color(0xFFB9A8FF)
     val Gold = Color(0xFFFFD429)
-    val Green = Color(0xFF4ADE80)
-    val Amber = Color(0xFFFBBF24)
-    val Red = Color(0xFFFF6B6B)
+    val Green = Color(0xFF7BD8A4)
+    val Amber = Color(0xFFE3B341)
+    val Red = Color(0xFFF0736A)
 }
 
 private val scheme = darkColorScheme(
-    primary = NexusColors.Cyan,
-    onPrimary = Color(0xFF00161B),
-    secondary = NexusColors.Violet,
-    onSecondary = Color(0xFF14092E),
+    primary = NexusColors.Text,
+    onPrimary = Color(0xFF0D0D0D),
+    secondary = NexusColors.Dim,
+    onSecondary = Color(0xFF0D0D0D),
     background = NexusColors.Bg,
     onBackground = NexusColors.Text,
     surface = NexusColors.Panel,
@@ -87,42 +86,17 @@ fun NexusTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = scheme, content = content)
 }
 
-/** 화면 맨 뒤: 깊은 검정 + 아주 옅은 시안·보라 빛무리. */
+/** 화면 바탕: 단색에 가까운 짙은 회색 (번쩍이는 광원 없음). */
 @Composable
 fun NexusBackground(modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(NexusColors.Bg, NexusColors.BgDeep)))) {
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val r1 = size.maxDimension * 0.62f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(NexusColors.Cyan.copy(alpha = 0.09f), Color.Transparent),
-                    center = Offset(w * 0.78f, h * 0.02f),
-                    radius = r1,
-                ),
-                radius = r1,
-                center = Offset(w * 0.78f, h * 0.02f),
-            )
-            val r2 = size.maxDimension * 0.55f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(NexusColors.Violet.copy(alpha = 0.06f), Color.Transparent),
-                    center = Offset(w * 0.06f, h * 0.92f),
-                    radius = r2,
-                ),
-                radius = r2,
-                center = Offset(w * 0.06f, h * 0.92f),
-            )
-        }
-    }
+    Box(modifier.fillMaxSize().background(NexusColors.Bg))
 }
 
-/** 유리질 카드: 반투명 패널 + 미세 보더 + 위쪽이 살짝 밝은 그라데이션. */
+/** 카드: 테두리·그라데이션 없는 평평한 #171717 블록. */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    corner: Dp = 22.dp,
+    corner: Dp = 20.dp,
     accent: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -131,22 +105,17 @@ fun GlassCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(NexusColors.PanelHigh.copy(alpha = 0.92f), NexusColors.PanelSoft.copy(alpha = 0.96f))
-                )
-            )
-            .border(1.dp, accent?.copy(alpha = 0.35f) ?: NexusColors.Line, shape)
+            .background(NexusColors.Panel)
             .padding(16.dp),
         content = content,
     )
 }
 
-/** 설정 화면용: 제목 한 줄 + 설명 + 내용. */
+/** 설정 화면용: 작은 라벨 + 카드. */
 @Composable
 fun SectionCard(title: String, subtitle: String? = null, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     GroupLabel(title)
-    GlassCard(modifier = modifier.padding(bottom = 14.dp)) {
+    GlassCard(modifier = modifier.padding(bottom = 16.dp)) {
         if (subtitle != null) {
             Text(subtitle, fontSize = 12.sp, color = NexusColors.Faint, lineHeight = 17.sp)
             Spacer(Modifier.height(10.dp))
@@ -155,16 +124,15 @@ fun SectionCard(title: String, subtitle: String? = null, modifier: Modifier = Mo
     }
 }
 
-/** 섹션 위 작은 라벨 (iOS 설정 스타일). */
+/** 섹션 위 작은 라벨. */
 @Composable
 fun GroupLabel(text: String) {
     Text(
-        text.uppercase(),
-        fontSize = 11.sp,
-        fontWeight = FontWeight.SemiBold,
+        text,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
         color = NexusColors.Faint,
-        letterSpacing = 1.2.sp,
-        modifier = Modifier.padding(start = 6.dp, bottom = 6.dp, top = 2.dp),
+        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp, top = 2.dp),
     )
 }
 
@@ -172,37 +140,36 @@ fun GroupLabel(text: String) {
 fun Badge(text: String, color: Color) {
     Box(
         Modifier
-            .clip(RoundedCornerShape(7.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(color.copy(alpha = 0.14f))
-            .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(7.dp))
-            .padding(horizontal = 7.dp, vertical = 2.dp)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         Text(text, color = color, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
 
-/** 작은 상태 점 (숨쉬듯 은은하게 깜빡인다). */
+/** 작은 상태 점. */
 @Composable
 fun StatusDot(on: Boolean, label: String? = null, color: Color? = null) {
     val c = color ?: if (on) NexusColors.Green else NexusColors.Faint
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         val t by rememberInfiniteTransition(label = "dot").animateFloat(
-            initialValue = 0.45f,
+            initialValue = 0.55f,
             targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(1600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            animationSpec = infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
             label = "dotAlpha",
         )
         Box(
             Modifier
                 .size(7.dp)
                 .clip(CircleShape)
-                .background(if (on) c.copy(alpha = 0.35f + 0.65f * t) else c)
+                .background(if (on) c.copy(alpha = 0.5f + 0.5f * t) else c)
         )
         if (label != null) Text(label, fontSize = 12.sp, color = NexusColors.Dim)
     }
 }
 
-/** 알약형 칩 버튼 (선택 상태 지원). */
+/** 알약형 칩. 선택되면 흰 바탕 + 검은 글씨 (ChatGPT 칩 스타일). */
 @Composable
 fun PillButton(
     text: String,
@@ -213,34 +180,34 @@ fun PillButton(
 ) {
     val shape = RoundedCornerShape(50)
     val bg = when {
-        selected -> accent.copy(alpha = 0.16f)
-        else -> NexusColors.PanelHigh.copy(alpha = 0.7f)
+        !enabled -> NexusColors.Panel
+        selected -> NexusColors.Text
+        else -> NexusColors.PanelHigh
     }
     val fg = when {
         !enabled -> NexusColors.Faint
-        selected -> accent
-        else -> NexusColors.Dim
+        selected -> Color(0xFF0D0D0D)
+        else -> NexusColors.Text
     }
     Box(
         Modifier
             .clip(shape)
             .background(bg)
-            .border(1.dp, if (selected) accent.copy(alpha = 0.45f) else NexusColors.Line, shape)
             .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, color = fg, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
     }
 }
 
-/** 화면 제목 (다른 화면 상단). */
+/** 화면 제목. */
 @Composable
 fun ScreenTitle(title: String, subtitle: String? = null) {
-    Column(Modifier.padding(top = 4.dp, bottom = 14.dp)) {
-        Text(title, fontSize = 25.sp, fontWeight = FontWeight.Bold, color = NexusColors.Text, letterSpacing = (-0.4).sp)
+    Column(Modifier.padding(top = 6.dp, bottom = 16.dp)) {
+        Text(title, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = NexusColors.Text)
         if (subtitle != null) {
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(4.dp))
             Text(subtitle, fontSize = 13.sp, color = NexusColors.Faint, lineHeight = 18.sp)
         }
     }
@@ -248,8 +215,8 @@ fun ScreenTitle(title: String, subtitle: String? = null) {
 
 @Composable
 fun KeyValueRow(label: String, value: String, valueColor: Color = NexusColors.Text) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
-        Text(label, Modifier.width(112.dp), fontSize = 13.sp, color = NexusColors.Faint)
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.Top) {
+        Text(label, Modifier.width(104.dp), fontSize = 13.sp, color = NexusColors.Faint)
         Text(value, Modifier.weight(1f), fontSize = 13.sp, color = valueColor, lineHeight = 18.sp)
     }
 }
@@ -268,10 +235,10 @@ fun SwitchRow(
     onChange: (Boolean) -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 7.dp),
+        Modifier.fillMaxWidth().padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, fontSize = 14.sp, color = if (enabled) NexusColors.Text else NexusColors.Faint)
             if (sub != null) {
                 Spacer(Modifier.height(2.dp))

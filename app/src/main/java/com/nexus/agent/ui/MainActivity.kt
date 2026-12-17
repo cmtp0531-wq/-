@@ -197,62 +197,34 @@ private fun NexusTopBar(
     onDevice: () -> Unit,
 ) {
     val connected by NexusAccessibilityService.connected.collectAsState()
-    val chat by activity.app.agent.chat.collectAsState()
-    val agentState by activity.app.agent.state.collectAsState()
-    val chatting = chat.any { it.role == Role.USER }
-    val mood = when {
-        activity.listening.value -> BlackyMood.LISTENING
-        agentState.running -> BlackyMood.THINKING
-        else -> BlackyMood.IDLE
-    }
     Row(
-        Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 6.dp),
+        Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconCircle(if (screen == Screen.HOME) NIcon.MENU else NIcon.BACK, size = 42.dp, iconSize = 21.dp) {
+        IconCircle(if (screen == Screen.HOME) NIcon.MENU else NIcon.BACK, size = 40.dp, iconSize = 20.dp, tint = NexusColors.Text) {
             if (screen == Screen.HOME) onMenu() else onBack()
         }
-        Spacer(Modifier.width(4.dp))
         if (screen == Screen.HOME) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AnimatedVisibility(
-                    visible = chatting,
-                    enter = fadeIn(tween(260)) + scaleIn(initialScale = 0.7f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 380f)),
-                    exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.7f, animationSpec = tween(160)),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        BlackyAvatar(size = 24.dp, mood = mood)
-                        Spacer(Modifier.width(7.dp))
-                    }
-                }
-                Text(
-                    "NEXUS",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Black,
-                    color = NexusColors.Text,
-                    letterSpacing = 3.5.sp,
-                )
-                Spacer(Modifier.width(7.dp))
-                Box(Modifier.size(5.dp).clip(CircleShape).background(NexusColors.Cyan))
-            }
-        } else {
             Text(
-                screen.label,
-                fontSize = 17.sp,
+                "NEXUS",
+                fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = NexusColors.Text,
+                letterSpacing = 0.5.sp,
             )
+            Text("  ·  ", fontSize = 13.sp, color = NexusColors.Faint)
+            ModelPill(activity)
+        } else {
+            Text(screen.label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = NexusColors.Text)
         }
         Spacer(Modifier.weight(1f))
         if (screen == Screen.HOME) {
-            ModelPill(activity)
-            Spacer(Modifier.width(2.dp))
-            Box(Modifier.clickable { onDevice() }.padding(horizontal = 6.dp, vertical = 8.dp)) {
-                StatusDot(connected, if (connected) "제어" else "대기", if (connected) NexusColors.Green else NexusColors.Faint)
+            Box(Modifier.clickable { onDevice() }.padding(horizontal = 8.dp, vertical = 10.dp)) {
+                StatusDot(connected, null, if (connected) NexusColors.Green else NexusColors.Faint)
             }
         }
         if (screen != Screen.SETTINGS) {
-            IconCircle(NIcon.SETTINGS, size = 42.dp, iconSize = 20.dp) { onSettings() }
+            IconCircle(NIcon.SETTINGS, size = 40.dp, iconSize = 19.dp, tint = NexusColors.Text) { onSettings() }
         }
     }
 }
@@ -281,22 +253,17 @@ private fun SideRail(current: Screen, onSelect: (Screen) -> Unit) {
                 Box(
                     Modifier
                         .size(42.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (selected) NexusColors.Cyan.copy(alpha = 0.12f) else androidx.compose.ui.graphics.Color.Transparent)
-                        .border(
-                            1.dp,
-                            if (selected) NexusColors.Cyan.copy(alpha = 0.30f) else androidx.compose.ui.graphics.Color.Transparent,
-                            RoundedCornerShape(14.dp),
-                        ),
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) NexusColors.PanelHigh else androidx.compose.ui.graphics.Color.Transparent),
                     contentAlignment = Alignment.Center,
                 ) {
-                    NexusIcon(s.icon, 20.dp, if (selected) NexusColors.Cyan else NexusColors.Faint)
+                    NexusIcon(s.icon, 20.dp, if (selected) NexusColors.Text else NexusColors.Faint)
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(
                     s.label,
                     fontSize = 10.sp,
-                    color = if (selected) NexusColors.Cyan else NexusColors.Faint,
+                    color = if (selected) NexusColors.Text else NexusColors.Faint,
                     maxLines = 1,
                 )
             }
@@ -330,8 +297,7 @@ private fun MenuSheet(visible: Boolean, current: Screen, onDismiss: () -> Unit, 
                     .fillMaxWidth()
                     .heightIn(max = 560.dp)
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                    .background(NexusColors.PanelSoft)
-                    .border(1.dp, NexusColors.Line, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .background(NexusColors.Panel)
                     .navigationBarsPadding()
                     .padding(horizontal = 14.dp, vertical = 12.dp)
                     .verticalScroll(rememberScrollState()),
@@ -347,7 +313,7 @@ private fun MenuSheet(visible: Boolean, current: Screen, onDismiss: () -> Unit, 
                 Spacer(Modifier.height(16.dp))
                 Screen.entries.filter { it != Screen.HOME }.forEach { s ->
                     MenuRow(s == current, onClick = { onSelect(s) }) {
-                        NexusIcon(s.icon, 20.dp, NexusColors.Cyan, filled = true)
+                        NexusIcon(s.icon, 19.dp, NexusColors.Dim)
                         Text(s.label, fontSize = 15.sp, color = NexusColors.Text, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.weight(1f))
                         Text(s.desc, fontSize = 12.sp, color = NexusColors.Faint)
@@ -376,8 +342,7 @@ private fun MenuRow(selected: Boolean, onClick: () -> Unit, content: @Composable
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (selected) NexusColors.Cyan.copy(alpha = 0.10f) else NexusColors.Panel.copy(alpha = 0.65f))
-            .border(1.dp, if (selected) NexusColors.Cyan.copy(alpha = 0.25f) else NexusColors.Line, shape)
+            .background(if (selected) NexusColors.PanelHigh else NexusColors.Panel)
             .clickable { onClick() }
             .padding(horizontal = 14.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically,

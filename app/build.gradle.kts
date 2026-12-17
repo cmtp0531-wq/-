@@ -16,8 +16,8 @@ android {
         applicationId = "com.nexus.agent"
         minSdk = 30          // AccessibilityService.takeScreenshot() 이 API 30 부터
         targetSdk = 35
-        versionCode = (System.getenv("NEXUS_VERSION_CODE")?.toIntOrNull() ?: 2)
-        versionName = "1.0." + (System.getenv("NEXUS_VERSION_CODE") ?: "1")
+        versionCode = (System.getenv("NEXUS_VERSION_CODE")?.toIntOrNull() ?: 3)
+        versionName = "1.0." + (System.getenv("NEXUS_VERSION_CODE") ?: "2")
     }
 
     signingConfigs {
